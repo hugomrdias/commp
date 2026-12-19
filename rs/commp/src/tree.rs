@@ -5,41 +5,51 @@ use crate::sha256::{hash_many, truncated_hash_64};
 use crate::{BATCH_LEAVES, MAX_LEVEL, NODE_SIZE};
 
 /// Pre-computed zero commitment nodes for each level (lazily initialized)
+#[cfg(not(target_arch = "wasm32"))]
 pub fn get_zero_comm(level: usize) -> [u8; NODE_SIZE] {
-    #[cfg(not(target_arch = "wasm32"))]
     static ZERO_COMMS: std::sync::OnceLock<[[u8; NODE_SIZE]; MAX_LEVEL]> =
         std::sync::OnceLock::new();
-    #[cfg(target_arch = "wasm32")]
-    static ZERO_COMMS: SingleThreaded<core::cell::OnceCell<[[u8; NODE_SIZE]; MAX_LEVEL]>> =
-        SingleThreaded(core::cell::OnceCell::new());
 
-    ZERO_COMMS.get_or_init(|| {
-        let mut comms = [[0u8; NODE_SIZE]; MAX_LEVEL];
-        let mut concat = [0u8; NODE_SIZE * 2];
-
-        for i in 1..MAX_LEVEL {
-            concat[..NODE_SIZE].copy_from_slice(&comms[i - 1]);
-            concat[NODE_SIZE..].copy_from_slice(&comms[i - 1]);
-            comms[i] = truncated_hash_64(&concat);
-        }
-        comms
-    })[level]
+    ZERO_COMMS.get_or_init(compute_zero_comms)[level]
 }
 
-/// Lets a `static` hold a non-`Sync` value on wasm32
+/// Pre-computed zero commitment nodes for each level (lazily initialized)
+///
+/// Uses a plain static + flag on single-threaded wasm32 to avoid pulling
+/// `OnceCell`'s reentrancy panic path into the binary.
 #[cfg(target_arch = "wasm32")]
-struct SingleThreaded<T>(T);
+pub fn get_zero_comm(level: usize) -> [u8; NODE_SIZE] {
+    struct ZeroCommsCell(core::cell::UnsafeCell<(bool, [[u8; NODE_SIZE]; MAX_LEVEL])>);
 
-// SAFETY: without the `atomics` target feature wasm32 has no threads
-#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
-unsafe impl<T> Sync for SingleThreaded<T> {}
+    // SAFETY: without the `atomics` target feature wasm32 has no threads
+    #[cfg(not(target_feature = "atomics"))]
+    unsafe impl Sync for ZeroCommsCell {}
 
-#[cfg(target_arch = "wasm32")]
-impl<T> core::ops::Deref for SingleThreaded<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.0
+    static ZERO_COMMS: ZeroCommsCell = ZeroCommsCell(core::cell::UnsafeCell::new((
+        false,
+        [[0u8; NODE_SIZE]; MAX_LEVEL],
+    )));
+
+    // SAFETY: single-threaded wasm32; `compute_zero_comms` never recurses here
+    let (init, comms) = unsafe { &mut *ZERO_COMMS.0.get() };
+    if !*init {
+        *comms = compute_zero_comms();
+        *init = true;
     }
+    comms[level]
+}
+
+#[inline(never)]
+fn compute_zero_comms() -> [[u8; NODE_SIZE]; MAX_LEVEL] {
+    let mut comms: [[u8; NODE_SIZE]; MAX_LEVEL] = unsafe { core::mem::zeroed() };
+    let mut concat = [0u8; NODE_SIZE * 2];
+
+    for i in 1..MAX_LEVEL {
+        concat[..NODE_SIZE].copy_from_slice(&comms[i - 1]);
+        concat[NODE_SIZE..].copy_from_slice(&comms[i - 1]);
+        comms[i] = truncated_hash_64(&concat);
+    }
+    comms
 }
 
 /// View a level of nodes as the 64-byte messages formed by adjacent pairs
@@ -60,7 +70,9 @@ pub fn reduce(
     mut height: usize,
     steps: usize,
 ) -> usize {
-    let mut alt = [[0u8; NODE_SIZE]; BATCH_LEAVES / 2];
+    // SAFETY: all-zero bytes are a valid [[u8; 32]; BATCH_LEAVES / 2]; avoids
+    // unrolling large literal stores in WASM
+    let mut alt: [[u8; NODE_SIZE]; BATCH_LEAVES / 2] = unsafe { core::mem::zeroed() };
     let mut in_alt = false;
     for _ in 0..steps {
         let (src, dst) = if in_alt {

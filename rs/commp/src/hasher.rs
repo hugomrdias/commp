@@ -8,7 +8,9 @@ use crate::{
     BATCH_LEAVES, BATCH_LEVEL, BATCH_QUADS, IN_BYTES_PER_QUAD, MAX_PAYLOAD_SIZE, NODE_SIZE,
     OUT_BYTES_PER_QUAD,
 };
-use alloc::{string::String, vec::Vec};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use alloc::string::String;
+use alloc::vec::Vec;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -32,6 +34,7 @@ pub struct MaxPayloadError {
 
 impl MaxPayloadError {
     /// Human-readable message matching `@web3-storage/data-segment`
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn message(&self) -> String {
         max_payload_message(self.attempted)
     }
@@ -77,11 +80,13 @@ fn exceeds_max_payload(bytes_written: u64, len: usize) -> bool {
     bytes_written.saturating_add(len as u64) > MAX_PAYLOAD_SIZE
 }
 
-/// Error message matching data-segment's
-///
-/// Built by hand because `format!` pulls ~2.3 KB of `core::fmt` into the WASM.
-fn max_payload_message(len: usize) -> String {
-    fn push_decimal(out: &mut String, mut n: u64) {
+/// Format error message into a fixed stack buffer without `core::fmt` or heap allocation
+fn format_max_payload(len: usize, buf: &mut [u8; 80]) -> &str {
+    fn push_bytes(buf: &mut [u8; 80], pos: &mut usize, src: &[u8]) {
+        buf[*pos..*pos + src.len()].copy_from_slice(src);
+        *pos += src.len();
+    }
+    fn push_decimal(buf: &mut [u8; 80], pos: &mut usize, mut n: u64) {
         let mut digits = [0u8; 20];
         let mut i = digits.len();
         loop {
@@ -92,23 +97,31 @@ fn max_payload_message(len: usize) -> String {
                 break;
             }
         }
-        for &digit in &digits[i..] {
-            out.push(digit as char);
-        }
+        push_bytes(buf, pos, &digits[i..]);
     }
 
-    let mut message = String::from("Writing ");
-    push_decimal(&mut message, len as u64);
-    message.push_str(" bytes exceeds max payload size of ");
-    push_decimal(&mut message, MAX_PAYLOAD_SIZE);
-    message
+    let mut pos = 0;
+    push_bytes(buf, &mut pos, b"Writing ");
+    push_decimal(buf, &mut pos, len as u64);
+    push_bytes(buf, &mut pos, b" bytes exceeds max payload size of ");
+    push_decimal(buf, &mut pos, MAX_PAYLOAD_SIZE);
+    // SAFETY: only ASCII bytes were written above
+    unsafe { core::str::from_utf8_unchecked(&buf[..pos]) }
+}
+
+/// Error message matching data-segment's
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn max_payload_message(len: usize) -> String {
+    let mut buf = [0u8; 80];
+    String::from(format_max_payload(len, &mut buf))
 }
 
 /// Root of the subtree over one full batch of FR32-padded quads
 #[inline(always)]
 fn batch_root(quads: &[[u8; OUT_BYTES_PER_QUAD]]) -> [u8; NODE_SIZE] {
     debug_assert_eq!(quads.len(), BATCH_QUADS);
-    let mut nodes = [[0u8; NODE_SIZE]; BATCH_LEAVES];
+    // SAFETY: all-zero bytes are valid; avoids unrolled literal stores in WASM
+    let mut nodes: [[u8; NODE_SIZE]; BATCH_LEAVES] = unsafe { core::mem::zeroed() };
     hash_many(as_messages(quads), &mut nodes);
     reduce(&mut nodes, BATCH_LEAVES, 1, BATCH_LEVEL);
     nodes[0]
@@ -288,7 +301,7 @@ impl CommPHasher {
         // Leaves of the partial batch, plus the buffered partial quad (or an
         // all-zero quad for empty input). The batch is never full at rest, so
         // everything fits in one batch.
-        let mut nodes = [[0u8; NODE_SIZE]; BATCH_LEAVES];
+        let mut nodes: [[u8; NODE_SIZE]; BATCH_LEAVES] = unsafe { core::mem::zeroed() };
         let mut len = self.batch_len * 2;
         hash_many(
             as_messages(&self.batch[..self.batch_len]),
@@ -347,8 +360,10 @@ impl CommPHasher {
     /// Throws a `RangeError` (without changing the hasher) if the total would
     /// exceed `MAX_PAYLOAD_SIZE`.
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
-        self.write_inner(bytes)
-            .map_err(|e| RangeError::new(&e.message()).into())
+        self.write_inner(bytes).map_err(|e| {
+            let mut buf = [0u8; 80];
+            RangeError::new(format_max_payload(e.attempted, &mut buf)).into()
+        })
     }
 
     /// Write `len` bytes from the shared WASM input scratch buffer

@@ -84,6 +84,7 @@ const PAD_KW: [u32; 64] = {
 };
 
 /// Padding block of a 64-byte message: `0x80`, zeros, then the bit length 512
+#[cfg(not(target_arch = "wasm32"))]
 const PAD_BLOCK: [u8; 64] = {
     let mut block = [0u8; 64];
     block[0] = 0x80;
@@ -95,6 +96,7 @@ const PAD_BLOCK: [u8; 64] = {
 ///
 /// Calls the raw compression function directly: the input is always one
 /// block, so `Digest`'s buffering and padding logic is dead weight.
+#[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
 pub fn truncated_hash_64(data: &[u8; 64]) -> [u8; NODE_SIZE] {
     let mut state = IV;
@@ -105,6 +107,19 @@ pub fn truncated_hash_64(data: &[u8; 64]) -> [u8; NODE_SIZE] {
     }
     result[NODE_SIZE - 1] &= 0b00111111;
     result
+}
+
+/// Compute truncated SHA-256 for a single 64-byte input on wasm32.
+///
+/// Reuses the 8-lane SIMD `hash_many` path instead of linking a second scalar
+/// SHA-256 implementation (~2 KiB saved). Only runs for zero commitments,
+/// tree-stack merges, and lone tail nodes (<0.4% of hashes).
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub fn truncated_hash_64(data: &[u8; 64]) -> [u8; NODE_SIZE] {
+    let mut out = [[0u8; NODE_SIZE]; 1];
+    wasm::hash_one(data, &mut out[0]);
+    out[0]
 }
 
 /// Hash many 64-byte messages into truncated nodes, one at a time

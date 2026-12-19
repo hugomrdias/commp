@@ -6,7 +6,7 @@
 //! independent `v128` chains (4 `u32` lanes each) to keep wide SIMD pipelines
 //! saturated despite SHA-256's serial round dependency chain.
 
-use super::{truncated_hash_64, IV, K, NODE_SIZE, PAD_KW};
+use super::{IV, K, NODE_SIZE, PAD_KW};
 use core::arch::wasm32::*;
 
 /// Two independent 4-lane vectors processed in lockstep
@@ -90,8 +90,8 @@ macro_rules! round {
     };
 }
 
-/// Eight rounds starting at `i`, rotating the names back to the start
-macro_rules! rounds8 {
+/// Four rounds starting at `i`, rotating the names halfway around
+macro_rules! rounds4 {
     ($s:ident, $i:expr, |$j:ident| $kw:expr) => {{
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = $s;
         let kw = |$j: usize| $kw;
@@ -99,11 +99,7 @@ macro_rules! rounds8 {
         round!(h, a, b, c, d, e, f, g, kw($i + 1));
         round!(g, h, a, b, c, d, e, f, kw($i + 2));
         round!(f, g, h, a, b, c, d, e, kw($i + 3));
-        round!(e, f, g, h, a, b, c, d, kw($i + 4));
-        round!(d, e, f, g, h, a, b, c, kw($i + 5));
-        round!(c, d, e, f, g, h, a, b, kw($i + 6));
-        round!(b, c, d, e, f, g, h, a, kw($i + 7));
-        $s = [a, b, c, d, e, f, g, h];
+        $s = [e, f, g, h, a, b, c, d];
     }};
 }
 
@@ -113,32 +109,28 @@ fn finish(input: [Pair; 8], s: [Pair; 8]) -> [Pair; 8] {
     core::array::from_fn(|k| input[k].add(s[k]))
 }
 
-/// Compress the message block; `w` holds its 16 words and is used as the
-/// ring buffer for the message schedule
-#[inline(always)]
-fn compress_message(state: [Pair; 8], w: &mut [Pair; 16]) -> [Pair; 8] {
+/// Compress either the message block (`w = Some`) or the constant padding
+/// block (`w = None`), sharing one `rounds4!` body so the SIMD round logic is
+/// only emitted once in the WASM binary.
+#[inline(never)]
+fn compress_block(state: [Pair; 8], mut w: Option<&mut [Pair; 16]>) -> [Pair; 8] {
     let mut s = state;
-    for i in (0..64).step_by(8) {
-        if i >= 16 {
-            for j in i..i + 8 {
-                let w15 = w[(j - 15) & 15];
-                let w2 = w[(j - 2) & 15];
-                let s0 = w15.rotr(7).xor(w15.rotr(18)).xor(w15.shr(3));
-                let s1 = w2.rotr(17).xor(w2.rotr(19)).xor(w2.shr(10));
-                w[j & 15] = w[j & 15].add(s0).add(w[(j - 7) & 15].add(s1));
+    for i in (0..64).step_by(4) {
+        let kw: [Pair; 4] = if let Some(ref mut w) = w {
+            if i >= 16 {
+                for j in i..i + 4 {
+                    let w15 = w[(j - 15) & 15];
+                    let w2 = w[(j - 2) & 15];
+                    let s0 = w15.rotr(7).xor(w15.rotr(18)).xor(w15.shr(3));
+                    let s1 = w2.rotr(17).xor(w2.rotr(19)).xor(w2.shr(10));
+                    w[j & 15] = w[j & 15].add(s0).add(w[(j - 7) & 15].add(s1));
+                }
             }
-        }
-        rounds8!(s, i, |j| w[j & 15].add_splat(u32x4_splat(K[j])));
-    }
-    finish(state, s)
-}
-
-/// Compress the constant padding block, whose schedule is precomputed
-#[inline(always)]
-fn compress_padding(state: [Pair; 8]) -> [Pair; 8] {
-    let mut s = state;
-    for i in (0..64).step_by(8) {
-        rounds8!(s, i, |j| Pair::splat(PAD_KW[j]));
+            core::array::from_fn(|k| w[(i + k) & 15].add_splat(u32x4_splat(K[i + k])))
+        } else {
+            core::array::from_fn(|k| Pair::splat(PAD_KW[i + k]))
+        };
+        rounds4!(s, 0, |j| kw[j]);
     }
     finish(state, s)
 }
@@ -176,12 +168,22 @@ fn hash8(msgs: &[[u8; 64]; 8], out: &mut [[u8; NODE_SIZE]; 8]) {
         }
     }
 
-    let mid = compress_message(IV.map(Pair::splat), &mut w);
-    let mut s = compress_padding(mid);
+    let mid = compress_block(IV.map(Pair::splat), Some(&mut w));
+    let mut s = compress_block(mid, None);
     s[7] = s[7].and(Pair::splat(0xffff_ff3f));
 
     store_group4(core::array::from_fn(|k| s[k].0), &mut out[..4]);
     store_group4(core::array::from_fn(|k| s[k].1), &mut out[4..]);
+}
+
+/// Hash a single 64-byte message through the 8-lane kernel
+#[inline(never)]
+pub(super) fn hash_one(msg: &[u8; 64], out: &mut [u8; NODE_SIZE]) {
+    let mut group: [[u8; 64]; 8] = unsafe { core::mem::zeroed() };
+    let mut nodes: [[u8; NODE_SIZE]; 8] = unsafe { core::mem::zeroed() };
+    group[0] = *msg;
+    hash_many(&group, &mut nodes);
+    *out = nodes[0];
 }
 
 /// Hash many 64-byte messages into truncated nodes, 8 at a time
@@ -191,15 +193,11 @@ pub fn hash_many(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
     for (m, o) in msg_groups.iter().zip(out_groups) {
         hash8(m, o);
     }
-    match (msg_rest, out_rest) {
-        ([], _) => {}
-        ([msg], [node]) => *node = truncated_hash_64(msg),
-        (rest, nodes) => {
-            let mut group = [[0u8; 64]; 8];
-            let mut out = [[0u8; NODE_SIZE]; 8];
-            group[..rest.len()].copy_from_slice(rest);
-            hash_many(&group, &mut out);
-            nodes.copy_from_slice(&out[..nodes.len()]);
-        }
+    if !msg_rest.is_empty() {
+        let mut group: [[u8; 64]; 8] = unsafe { core::mem::zeroed() };
+        let mut nodes: [[u8; NODE_SIZE]; 8] = unsafe { core::mem::zeroed() };
+        group[..msg_rest.len()].copy_from_slice(msg_rest);
+        hash_many(&group, &mut nodes);
+        out_rest.copy_from_slice(&nodes[..out_rest.len()]);
     }
 }
