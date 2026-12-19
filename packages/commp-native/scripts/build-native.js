@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { detectPlatformTriple } from '../src/binding.js'
+import { detectPlatformTriple } from '../src/binding.cjs'
 import { findTarget } from './targets.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
