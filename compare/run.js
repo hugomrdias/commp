@@ -20,7 +20,7 @@ import { parseArgs } from 'node:util'
 const DIR = import.meta.dirname
 const ROOT = path.dirname(DIR)
 /** Results file format; bump when fields change meaning */
-const FORMAT = 2
+const FORMAT = 3
 const BUILD = path.join(DIR, '.build')
 const MiB = 1024 * 1024
 const GiB = 1024 * MiB
@@ -32,7 +32,8 @@ const { positionals, values: opts } = parseArgs({
     variants: { type: 'string' },
     sizes: { type: 'string' },
     iters: { type: 'string' },
-    chunk: { type: 'string', default: '1MiB' },
+    chunk: { type: 'string' },
+    buf: { type: 'string', default: '64MiB' },
     'mem-sizes': { type: 'string' },
     'vectors-max': { type: 'string' },
     'sweep-count': { type: 'string' },
@@ -60,8 +61,9 @@ Options:
   --quick               smaller sizes, for a fast first look
   --variants a,b        variants to run (see compare/README.md)
   --sizes 32MiB,1GiB    bench payload sizes
-  --iters N             bench runs per size (default: 3-20 by size)
-  --chunk 1MiB          bytes per write() in bench
+  --iters N             bench runs per size (default: 5-20 by size)
+  --chunk 1MiB,16MiB    bytes per write() in bench (default: 1MiB, plus 16MiB at largest size)
+  --buf 64MiB           repeated input buffer size in bench
   --mem-sizes 1MiB,1GiB memory payload sizes
   --vectors-max 64MiB   largest Lotus vector to check (up to 32GiB)
   --sweep-count 300     sweep payloads
@@ -90,12 +92,15 @@ function formatSize(n) {
 }
 
 const sizes = (/** @type {string} */ s) => s.split(',').map(parseSize)
+const explicitChunks = opts.chunk ? sizes(opts.chunk) : null
 const config = {
   sizes: sizes(opts.sizes ?? (opts.quick ? '32MiB,256MiB' : '32MiB,1GiB')),
   memSizes: sizes(
     opts['mem-sizes'] ?? (opts.quick ? '1MiB,256MiB' : '1MiB,1GiB')
   ),
-  chunk: parseSize(opts.chunk),
+  chunk: explicitChunks?.[0] ?? MiB,
+  chunks: explicitChunks,
+  buf: parseSize(opts.buf),
   vectorsMax: parseSize(opts['vectors-max'] ?? (opts.quick ? '8MiB' : '64MiB')),
   sweepCount: Number(opts['sweep-count'] ?? (opts.quick ? 100 : 300)),
   sweepMax: parseSize(opts['sweep-max'] ?? '4MiB'),
@@ -104,9 +109,25 @@ const config = {
   budget: opts.quick ? 512 * MiB : 2 * GiB,
 }
 
+/**
+ * (size, chunk) pairs to benchmark: when --chunk is omitted, run 1 MiB
+ * streaming chunks for every size plus 16 MiB bulk chunks at the largest size.
+ */
+function benchCases() {
+  if (config.chunks) {
+    return config.sizes.flatMap((size) =>
+      config.chunks.map((chunk) => ({ size, chunk }))
+    )
+  }
+  const cases = config.sizes.map((size) => ({ size, chunk: MiB }))
+  const largest = config.sizes.at(-1)
+  if (largest != null && largest >= 16 * MiB) {
+    cases.push({ size: largest, chunk: 16 * MiB })
+  }
+  return cases
+}
+
 const goArch = { x64: 'amd64', arm64: 'arm64' }[process.arch] ?? process.arch
-/** GODEBUG that turns off hardware SHA-256 in crypto/sha256 */
-const noSha = goArch === 'amd64' ? 'cpu.sha=off' : 'cpu.sha2=off'
 
 /**
  * @typedef {object} Variant
@@ -168,7 +189,7 @@ const VARIANTS = [
   },
   {
     id: 'go',
-    desc: 'go-fil-commp-hashhash as released (sha256-simd)',
+    desc: 'go-fil-commp-hashhash master (post-v0.5.0 PR #41, extrudinator SIMD)',
     impl: 'go',
     bin: 'go',
     memory: true,
@@ -181,37 +202,53 @@ const VARIANTS = [
     env: { GOMAXPROCS: '1' },
     memory: true,
   },
-  {
-    id: 'go-stdlib',
-    desc: 'go-fil-commp-hashhash on crypto/sha256',
-    impl: 'go',
-    bin: 'go-stdlib',
-  },
-  {
-    id: 'go-nosha',
-    desc: `go-fil-commp-hashhash on crypto/sha256, GODEBUG=${noSha}`,
-    impl: 'go',
-    bin: 'go-stdlib',
-    env: { GODEBUG: noSha },
-  },
-  {
-    id: 'go-nosha-1core',
-    desc: `go-fil-commp-hashhash on crypto/sha256, GODEBUG=${noSha}, GOMAXPROCS=1`,
-    impl: 'go',
-    bin: 'go-stdlib',
-    env: { GODEBUG: noSha, GOMAXPROCS: '1' },
-  },
   ...(goArch === 'amd64'
     ? [
         /** @type {Variant} */ ({
+          id: 'go-avx2',
+          desc: 'go-fil-commp-hashhash, AVX-512 off (extrudinator AVX2 x8)',
+          impl: 'go',
+          bin: 'go',
+          env: { GODEBUG: 'cpu.avx512vl=off' },
+        }),
+        /** @type {Variant} */ ({
+          id: 'go-avx2-1core',
+          desc: 'go-fil-commp-hashhash, AVX-512 off, GOMAXPROCS=1',
+          impl: 'go',
+          bin: 'go',
+          env: { GODEBUG: 'cpu.avx512vl=off', GOMAXPROCS: '1' },
+        }),
+        /** @type {Variant} */ ({
           id: 'go-generic',
-          desc: 'go-fil-commp-hashhash on crypto/sha256, no SHA-NI or AVX2',
+          desc: 'go-fil-commp-hashhash on crypto/sha256, SIMD off (generic)',
           impl: 'go',
           bin: 'go-stdlib',
-          env: { GODEBUG: 'cpu.sha=off,cpu.avx2=off' },
+          env: { GODEBUG: 'cpu.avx512vl=off,cpu.avx2=off,cpu.avx=off' },
         }),
       ]
-    : []),
+    : [
+        /** @type {Variant} */ ({
+          id: 'go-nosha',
+          desc: 'go-fil-commp-hashhash on crypto/sha256, GODEBUG=cpu.sha2=off',
+          impl: 'go',
+          bin: 'go-stdlib',
+          env: { GODEBUG: 'cpu.sha2=off' },
+        }),
+        /** @type {Variant} */ ({
+          id: 'go-nosha-1core',
+          desc: 'go-fil-commp-hashhash on crypto/sha256, GODEBUG=cpu.sha2=off, GOMAXPROCS=1',
+          impl: 'go',
+          bin: 'go-stdlib',
+          env: { GODEBUG: 'cpu.sha2=off', GOMAXPROCS: '1' },
+        }),
+      ]),
+  {
+    id: 'go-stdlib',
+    desc: 'go-fil-commp-hashhash with sha256-simd swapped for crypto/sha256',
+    impl: 'go',
+    bin: 'go-stdlib',
+    optIn: true,
+  },
   {
     id: 'wasm',
     desc: '@hugomrdias/commp-wasm (committed inline build) in Node',
@@ -354,12 +391,29 @@ function build() {
   }
   // A forced Rust backend the CPU lacks falls back to another one, which
   // would only repeat a row
+  const goVariant = selected.find((v) => v.id === 'go')
+  const goBackend = goVariant
+    ? JSON.parse(exec(goVariant, ['info'])).backend
+    : ''
   selected = selected.filter((v) => {
-    if (v.impl !== 'rust') return true
-    const { backend } = JSON.parse(exec(v, ['info']))
-    if (!backend.includes('unavailable')) return true
-    log(`skipping ${v.id}: ${backend}`)
-    return false
+    if (v.impl === 'rust') {
+      const { backend } = JSON.parse(exec(v, ['info']))
+      if (!backend.includes('unavailable')) return true
+      log(`skipping ${v.id}: ${backend}`)
+      return false
+    }
+    if (!opts.variants && (v.id === 'go-avx2' || v.id === 'go-avx2-1core')) {
+      if (goBackend.includes('AVX2')) {
+        log(`skipping ${v.id}: default go backend is already ${goBackend}`)
+        return false
+      }
+      const { backend } = JSON.parse(exec(v, ['info']))
+      if (!backend.includes('AVX2')) {
+        log(`skipping ${v.id}: ${backend}`)
+        return false
+      }
+    }
+    return true
   })
 }
 
@@ -370,12 +424,14 @@ function build() {
 /**
  * @param {string} cmd
  * @param {string[]} args
+ * @param {import('node:child_process').ExecFileSyncOptions} [options]
  */
-function tryRun(cmd, args) {
+function tryRun(cmd, args, options = {}) {
   try {
     return execFileSync(cmd, args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      ...options,
     }).trim()
   } catch {
     return ''
@@ -462,7 +518,17 @@ function formatVersions(/** @type {any[]} */ variants) {
 
 /** CPU features that pick a SHA-256 backend in one of the implementations */
 const FEATURES = {
-  x64: ['sha_ni', 'avx', 'avx2', 'bmi2', 'ssse3', 'sse4_1', 'avx512f'],
+  x64: [
+    'sha_ni',
+    'avx',
+    'avx2',
+    'bmi2',
+    'ssse3',
+    'sse4_1',
+    'avx512f',
+    'avx512bw',
+    'avx512vl',
+  ],
   arm64: ['sha2', 'sha512', 'asimd', 'sve', 'sve2'],
 }
 
@@ -481,7 +547,7 @@ function machine() {
     virtualized: /** @type {boolean | null} */ (null),
     governor: /** @type {string | null} */ (null),
     toolchains: {
-      go: tryRun('go', ['version']),
+      go: tryRun('go', ['version'], { cwd: path.join(DIR, 'go') }),
       rustc: tryRun('rustc', ['--version']),
       node: process.version,
     },
@@ -624,7 +690,9 @@ function prng(seed = 0x2545f491) {
  * sizes spread evenly in log scale
  */
 function sweepSizes() {
-  const set = new Set([65, 96, 126, 127, 128, 129, 253, 254, 255, 256])
+  const set = new Set([
+    0, 1, 31, 64, 65, 96, 126, 127, 128, 129, 253, 254, 255, 256,
+  ])
   for (let quads = 2; quads * 127 <= config.sweepMax; quads *= 2) {
     for (const d of [-1, 0, 1]) set.add(quads * 127 + d)
     set.add(quads * 128)
@@ -691,7 +759,7 @@ function verify() {
     // Sweep: all implementations agree, payloads streamed as frames
     const list = sweepSizes()
     log(
-      `verify: sweep of ${list.length} payloads, 65 B to ${formatSize(config.sweepMax)}`
+      `verify: sweep of ${list.length} payloads, 0 B to ${formatSize(config.sweepMax)}`
     )
     const framesFile = path.join(tmp, 'frames')
     const fd = fs.openSync(framesFile, 'w')
@@ -756,28 +824,42 @@ function median(xs) {
  * @param {number} size
  * @param {number} iters
  * @param {number} buf
+ * @param {number} chunk
+ * @param {number} [warmupMs]
  */
-function benchOne(v, size, iters, buf) {
+function benchOne(v, size, iters, buf, chunk, warmupMs = 500) {
   const out = JSON.parse(
     exec(v, [
       'bench',
       String(size),
       String(iters),
       String(buf),
-      String(config.chunk),
+      String(chunk),
+      String(warmupMs),
     ])
   )
   /** @type {BenchRun[]} */
   const runs = out.runs
-  const wall = median(runs.map((r) => r.wall))
+  const mibpsRuns = runs.map((r) => size / MiB / r.wall)
+  const mibps = median(mibpsRuns)
+  const mibpsMin = Math.min(...mibpsRuns)
+  const mibpsMax = Math.max(...mibpsRuns)
+  const mibpsMad = median(mibpsRuns.map((x) => Math.abs(x - mibps)))
+  const mibpsSpreadPct = mibps > 0 ? (mibpsMad / mibps) * 100 : 0
   const cpu = median(runs.map((r) => (r.user + r.sys) / r.wall))
   return {
     variant: v.id,
     backend: out.backend,
     runtime: out.runtime,
     size,
+    chunk,
+    buf,
     iters,
-    mibps: size / MiB / wall,
+    mibps,
+    mibpsMin,
+    mibpsMax,
+    mibpsMad,
+    mibpsSpreadPct,
     cores: cpu,
     root: out.root,
     padded: out.padded,
@@ -791,21 +873,29 @@ function benchOne(v, size, iters, buf) {
 
 function bench() {
   const results = []
-  for (const size of config.sizes) {
+  for (const { size, chunk } of benchCases()) {
     const iters =
       config.iters ??
-      Math.min(20, Math.max(3, Math.round(config.budget / size)))
+      Math.min(20, Math.max(5, Math.round(config.budget / size)))
     for (const v of selected) {
-      process.stderr.write(`bench: ${v.id} ${formatSize(size)} x${iters} ... `)
-      const r = benchOne(v, size, iters, Math.min(size, 16 * MiB))
-      log(`${r.mibps.toFixed(1)} MiB/s, ${r.cores.toFixed(2)} cores`)
+      process.stderr.write(
+        `bench: ${v.id} ${formatSize(size)} (${formatSize(chunk)} chunks) x${iters} ... `
+      )
+      const r = benchOne(v, size, iters, Math.min(size, config.buf), chunk, 500)
+      log(
+        `${r.mibps.toFixed(1)} ± ${r.mibpsSpreadPct.toFixed(1)}% MiB/s, ${r.cores.toFixed(2)} cores`
+      )
       results.push(r)
     }
     const roots = new Set(
-      results.filter((r) => r.size === size).map((r) => r.root)
+      results
+        .filter((r) => r.size === size && r.chunk === chunk)
+        .map((r) => r.root)
     )
     if (roots.size > 1)
-      log(`bench: WARNING roots differ at ${formatSize(size)}`)
+      log(
+        `bench: WARNING roots differ at ${formatSize(size)} (${formatSize(chunk)} chunks)`
+      )
   }
   return results
 }
@@ -815,8 +905,9 @@ function memory() {
   for (const size of config.memSizes) {
     for (const v of selected.filter((v) => v.memory)) {
       process.stderr.write(`memory: ${v.id} ${formatSize(size)} ... `)
-      // Small buffer and chunks, so the input itself barely counts
-      const r = benchOne(v, size, 1, Math.min(size, 64 * 1024))
+      // Small buffer and chunks, and zero warmup so rssBase precedes hashing
+      const memChunk = Math.min(size, 64 * 1024)
+      const r = benchOne(v, size, 1, memChunk, memChunk, 0)
       log(`${formatSize(r.rssPeak)} peak RSS`)
       results.push(r)
     }
@@ -888,34 +979,58 @@ function markdown(r) {
     )
   }
   if (r.bench?.length) {
-    const benchSizes = [
-      ...new Set(r.bench.map((/** @type {any} */ b) => b.size)),
-    ]
+    const chunkOf = (/** @type {any} */ b) => b.chunk ?? r.config?.chunk ?? MiB
+    const colMap = new Map()
+    for (const b of r.bench) {
+      const c = chunkOf(b)
+      const key = `${b.size}:${c}`
+      if (!colMap.has(key)) colMap.set(key, { size: b.size, chunk: c })
+    }
+    const cols = [...colMap.values()]
+    const distinctChunks = new Set(cols.map((c) => c.chunk))
     const ids = [...new Set(r.bench.map((/** @type {any} */ b) => b.variant))]
-    const largest = benchSizes.at(-1)
+    const largestCol = cols.at(-1)
+    const hasSpread = r.bench.some(
+      (/** @type {any} */ b) => b.mibpsSpreadPct != null
+    )
+    const bufNote = r.config?.buf ? `, ${formatSize(r.config.buf)} buffer` : ''
+    const speedDesc = hasSpread ? 'median ± MAD%' : 'median of the runs'
     lines.push(
       '',
       '## Speed',
       '',
-      `MiB/s, median of the runs; CPU cores = (user + sys) / wall at ${formatSize(largest)}.`,
+      `MiB/s (${speedDesc}${bufNote}); CPU cores = (user + sys) / wall at ${formatSize(largestCol.size)}${distinctChunks.size > 1 ? ` (${formatSize(largestCol.chunk)} chunks)` : ''}.`,
       '',
       table(
         [
           'Variant',
           'SHA-256 backend',
-          ...benchSizes.map((s) => `${formatSize(s)} MiB/s`),
+          ...cols.map((c) =>
+            distinctChunks.size > 1
+              ? `${formatSize(c.size)} (${formatSize(c.chunk)})`
+              : `${formatSize(c.size)} MiB/s`
+          ),
           'CPU cores',
         ],
         ids.map((id) => {
-          const of = (/** @type {number} */ s) =>
+          const of = (/** @type {{ size: number, chunk: number }} */ col) =>
             r.bench.find(
-              (/** @type {any} */ b) => b.variant === id && b.size === s
+              (/** @type {any} */ b) =>
+                b.variant === id &&
+                b.size === col.size &&
+                chunkOf(b) === col.chunk
             )
           return [
             `\`${id}\``,
-            of(largest)?.backend ?? '',
-            ...benchSizes.map((s) => of(s)?.mibps.toFixed(1) ?? ''),
-            of(largest)?.cores.toFixed(2) ?? '',
+            of(largestCol)?.backend ?? '',
+            ...cols.map((col) => {
+              const entry = of(col)
+              if (!entry) return ''
+              return entry.mibpsSpreadPct == null
+                ? entry.mibps.toFixed(1)
+                : `${entry.mibps.toFixed(1)} ± ${entry.mibpsSpreadPct.toFixed(1)}%`
+            }),
+            of(largestCol)?.cores.toFixed(2) ?? '',
           ]
         })
       )
@@ -982,7 +1097,8 @@ function report() {
       (/** @type {any} */ b) => b.variant === id
     )
     return rows.sort(
-      (/** @type {any} */ a, /** @type {any} */ b) => b.size - a.size
+      (/** @type {any} */ a, /** @type {any} */ b) =>
+        b.size - a.size || (b.chunk ?? 0) - (a.chunk ?? 0)
     )[0]
   }
   const text = [

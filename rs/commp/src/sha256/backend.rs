@@ -95,15 +95,41 @@ impl Backend {
     }
 
     /// The forced backend if supported, else the fastest supported one
+    /// (cached after the first call to avoid repeated CPU feature checks)
     #[inline]
     fn get() -> Backend {
-        match Backend::FORCED {
+        use core::sync::atomic::{AtomicU8, Ordering};
+        static CACHED: AtomicU8 = AtomicU8::new(u8::MAX);
+        let raw = CACHED.load(Ordering::Relaxed);
+        if raw != u8::MAX {
+            return match raw {
+                0 => Backend::ArmSha2,
+                1 => Backend::ShaNi,
+                2 => Backend::Avx512,
+                3 => Backend::Avx2,
+                4 => Backend::Sse2,
+                5 => Backend::Neon,
+                _ => Backend::Portable,
+            };
+        }
+        let backend = match Backend::FORCED {
             Some(forced) if forced.supported() => forced,
             _ => Backend::PREFERENCE
                 .into_iter()
                 .find(|b| b.supported())
                 .unwrap_or(Backend::Portable),
-        }
+        };
+        let encoded = match backend {
+            Backend::ArmSha2 => 0,
+            Backend::ShaNi => 1,
+            Backend::Avx512 => 2,
+            Backend::Avx2 => 3,
+            Backend::Sse2 => 4,
+            Backend::Neon => 5,
+            Backend::Portable => 6,
+        };
+        CACHED.store(encoded, Ordering::Relaxed);
+        backend
     }
 
     fn name(self) -> &'static str {
@@ -120,7 +146,7 @@ impl Backend {
 }
 
 /// Hash many 64-byte messages into truncated nodes
-pub fn hash_many(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+pub fn hash_many(msgs: &[[u8; 64]], out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>]) {
     // SAFETY: `Backend::get()` only picks what the CPU supports
     unsafe {
         match Backend::get() {

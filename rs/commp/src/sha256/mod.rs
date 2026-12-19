@@ -124,9 +124,9 @@ pub fn truncated_hash_64(data: &[u8; 64]) -> [u8; NODE_SIZE] {
 
 /// Hash many 64-byte messages into truncated nodes, one at a time
 #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-pub fn hash_many_portable(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+pub fn hash_many_portable(msgs: &[[u8; 64]], out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>]) {
     for (msg, node) in msgs.iter().zip(out.iter_mut()) {
-        *node = truncated_hash_64(msg);
+        node.write(truncated_hash_64(msg));
     }
 }
 

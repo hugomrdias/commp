@@ -62,7 +62,7 @@ pub(super) unsafe fn load_half(msgs: &[[u8; 64]], half: usize) -> [__m256i; 8] {
 
 /// Store 8 nodes from their state words, node `l` in lane `l`
 #[inline(always)]
-pub(super) unsafe fn store8(s: [__m256i; 8], out: &mut [[u8; NODE_SIZE]]) {
+pub(super) unsafe fn store8(s: [__m256i; 8], out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>]) {
     let mask = bswap_mask();
     let nodes = transpose8(s);
     for l in 0..8 {
@@ -131,7 +131,7 @@ impl super::Vector for Avx2 {
         w
     }
     #[inline(always)]
-    unsafe fn store_nodes(s: [Self; 8], out: &mut [[u8; NODE_SIZE]]) {
+    unsafe fn store_nodes(s: [Self; 8], out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>]) {
         let mut v = [_mm256_setzero_si256(); 8];
         for k in 0..8 {
             v[k] = s[k].0;

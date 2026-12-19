@@ -30,7 +30,10 @@ macro_rules! rounds {
 
 /// Hash `N` independent 64-byte messages into truncated nodes
 #[inline(always)]
-unsafe fn hash_lanes<const N: usize>(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+unsafe fn hash_lanes<const N: usize>(
+    msgs: &[[u8; 64]],
+    out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>],
+) {
     let iv = [vld1q_u32(IV.as_ptr()), vld1q_u32(IV.as_ptr().add(4))];
     // w[lane][j] holds schedule words 4j..4j+4, overwritten in place by
     // the words 16 later
@@ -70,7 +73,7 @@ unsafe fn hash_lanes<const N: usize>(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZ
     );
 
     for l in 0..N {
-        let node = out[l].as_mut_ptr();
+        let node = out[l].as_mut_ptr() as *mut u8;
         vst1q_u8(
             node,
             vrev32q_u8(vreinterpretq_u8_u32(vaddq_u32(abcd[l], mid[l][0]))),
@@ -79,13 +82,13 @@ unsafe fn hash_lanes<const N: usize>(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZ
             node.add(16),
             vrev32q_u8(vreinterpretq_u8_u32(vaddq_u32(efgh[l], mid[l][1]))),
         );
-        out[l][NODE_SIZE - 1] &= 0b0011_1111;
+        *node.add(NODE_SIZE - 1) &= 0b0011_1111;
     }
 }
 
 /// Hash many 64-byte messages into truncated nodes, `LANES` at a time
 #[target_feature(enable = "sha2")]
-pub unsafe fn hash_many(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+pub unsafe fn hash_many(msgs: &[[u8; 64]], out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>]) {
     let out = &mut out[..msgs.len()];
     let (msg_groups, msg_rest) = msgs.as_chunks::<LANES>();
     let (out_groups, out_rest) = out.as_chunks_mut::<LANES>();

@@ -52,6 +52,12 @@ fn compute_zero_comms() -> [[u8; NODE_SIZE]; MAX_LEVEL] {
     comms
 }
 
+/// View a slice of initialized `MaybeUninit<T>` values as `&[T]`
+#[inline(always)]
+unsafe fn assume_init_slice<T>(slice: &[core::mem::MaybeUninit<T>]) -> &[T] {
+    core::slice::from_raw_parts(slice.as_ptr() as *const T, slice.len())
+}
+
 /// View a level of nodes as the 64-byte messages formed by adjacent pairs
 #[inline(always)]
 fn as_pairs(nodes: &[[u8; NODE_SIZE]]) -> &[[u8; 64]] {
@@ -60,19 +66,17 @@ fn as_pairs(nodes: &[[u8; NODE_SIZE]]) -> &[[u8; 64]] {
     unsafe { core::slice::from_raw_parts(nodes.as_ptr() as *const [u8; 64], nodes.len() / 2) }
 }
 
-/// Reduce `len` nodes at tree `height` by `steps` levels, pairing an odd
-/// trailing node with a zero commitment. The result is left at the start of
-/// `nodes`; returns the remaining count.
+/// Reduce `len` initialized nodes at tree `height` by `steps` levels, pairing
+/// an odd trailing node with a zero commitment. The result is left initialized
+/// at the start of `nodes`; returns the remaining count.
 #[inline(never)]
 pub fn reduce(
-    nodes: &mut [[u8; NODE_SIZE]],
+    nodes: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>],
     mut len: usize,
     mut height: usize,
     steps: usize,
 ) -> usize {
-    // SAFETY: all-zero bytes are a valid [[u8; 32]; BATCH_LEAVES / 2]; avoids
-    // unrolling large literal stores in WASM
-    let mut alt: [[u8; NODE_SIZE]; BATCH_LEAVES / 2] = unsafe { core::mem::zeroed() };
+    let mut alt = [core::mem::MaybeUninit::<[u8; NODE_SIZE]>::uninit(); BATCH_LEAVES / 2];
     let mut in_alt = false;
     for _ in 0..steps {
         let (src, dst) = if in_alt {
@@ -81,11 +85,15 @@ pub fn reduce(
             (&mut nodes[..], &mut alt[..])
         };
         if len % 2 == 1 {
-            src[len] = get_zero_comm(height);
+            src[len].write(get_zero_comm(height));
             len += 1;
         }
         len /= 2;
-        hash_many(as_pairs(&src[..len * 2]), &mut dst[..len]);
+        // SAFETY: `src[..len * 2]` is initialized (either from input/previous step or zero comm)
+        hash_many(
+            as_pairs(unsafe { assume_init_slice(&src[..len * 2]) }),
+            &mut dst[..len],
+        );
         in_alt = !in_alt;
         height += 1;
     }
@@ -114,8 +122,9 @@ pub fn compute_node_into(
 /// is O(log n) regardless of input size.
 #[derive(Clone, Copy)]
 pub struct Stack {
-    /// `nodes[k]` is a pending node at tree level `k + 1`
-    nodes: [[u8; NODE_SIZE]; MAX_LEVEL],
+    /// `nodes[k]` is a pending node at tree level `k + 1`; initialized iff
+    /// `(count >> k) & 1 == 1`
+    nodes: [core::mem::MaybeUninit<[u8; NODE_SIZE]>; MAX_LEVEL],
     /// Number of leaves pushed so far
     pub count: u64,
 }
@@ -123,10 +132,7 @@ pub struct Stack {
 impl Stack {
     pub fn new() -> Self {
         Stack {
-            // A memset: the `[[0; 32]; 64]` literal is unrolled into 128 SIMD
-            // stores at every call site, ~3KB each
-            // SAFETY: all-zero bytes are a valid [[u8; 32]; 64]
-            nodes: unsafe { core::mem::zeroed() },
+            nodes: [core::mem::MaybeUninit::uninit(); MAX_LEVEL],
             count: 0,
         }
     }
@@ -139,10 +145,16 @@ impl Stack {
         self.count += 1 << level;
         let mut node = root;
         while self.count >> level & 1 == 0 {
-            node = compute_node_into(&self.nodes[level], &node, concat);
+            // SAFETY: before incrementing `count`, bit `level` was 1 (it carried to 0),
+            // so `self.nodes[level]` is initialized.
+            node = compute_node_into(
+                unsafe { self.nodes[level].assume_init_ref() },
+                &node,
+                concat,
+            );
             level += 1;
         }
-        self.nodes[level] = node;
+        self.nodes[level].write(node);
     }
 
     /// Fold pending nodes into the root, padding with zero commitments
@@ -154,26 +166,37 @@ impl Stack {
         let n = self.count;
         let top = (u64::BITS - 1 - n.leading_zeros()) as usize;
         if n.is_power_of_two() {
-            return ((top + 1) as u8, self.nodes[top]);
+            // SAFETY: bit `top` of `n` is 1, so `self.nodes[top]` is initialized
+            return ((top + 1) as u8, unsafe { self.nodes[top].assume_init() });
         }
 
         // Carry the right-most partial subtree up to the level of `top`,
         // pairing it with a pending left sibling or a zero commitment
         let mut concat = [0u8; 64];
         let lowest = n.trailing_zeros() as usize;
-        let mut acc =
-            compute_node_into(&self.nodes[lowest], &get_zero_comm(lowest + 1), &mut concat);
+        // SAFETY: bit `lowest` of `n` is 1
+        let mut acc = compute_node_into(
+            unsafe { self.nodes[lowest].assume_init_ref() },
+            &get_zero_comm(lowest + 1),
+            &mut concat,
+        );
         for (level, node) in self.nodes[..top].iter().enumerate().skip(lowest + 1) {
             acc = if n >> level & 1 == 1 {
-                compute_node_into(node, &acc, &mut concat)
+                // SAFETY: bit `level` of `n` is 1
+                compute_node_into(unsafe { node.assume_init_ref() }, &acc, &mut concat)
             } else {
                 compute_node_into(&acc, &get_zero_comm(level + 1), &mut concat)
             };
         }
 
+        // SAFETY: bit `top` of `n` is 1
         (
             (top + 2) as u8,
-            compute_node_into(&self.nodes[top], &acc, &mut concat),
+            compute_node_into(
+                unsafe { self.nodes[top].assume_init_ref() },
+                &acc,
+                &mut concat,
+            ),
         )
     }
 }

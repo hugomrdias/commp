@@ -162,11 +162,17 @@ function hashBuffer(buf, size, chunk) {
  * @param {number} iters
  * @param {number} bufSize
  * @param {number} chunk
+ * @param {number} [warmupMs]
  */
-function bench(size, iters, bufSize, chunk) {
+function bench(size, iters, bufSize, chunk, warmupMs = 500) {
   const buf = xorshiftBuffer(bufSize)
   // Warm up the JIT, caches and the CPU clock
-  hashBuffer(buf, Math.min(size, 8 << 20), chunk)
+  if (warmupMs > 0) {
+    const warmStart = performance.now()
+    do {
+      hashBuffer(buf, Math.min(size, 8 << 20), chunk)
+    } while (performance.now() - warmStart < warmupMs)
+  }
   const rssBase = process.resourceUsage().maxRSS * 1024
 
   let out = { root: '', padded: 0 }
@@ -217,7 +223,17 @@ switch (command) {
     await frames()
     break
   case 'bench':
-    console.log(JSON.stringify(bench(num(0), num(1), num(2), num(3))))
+    console.log(
+      JSON.stringify(
+        bench(
+          num(0),
+          num(1),
+          num(2),
+          num(3),
+          args[4] === undefined ? 500 : num(4)
+        )
+      )
+    )
     break
   default:
     fail('usage: node compare/wasm.js <info|hash|frames|bench> ...')
