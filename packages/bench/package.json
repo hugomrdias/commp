@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@hugomrdias/commp-js": "workspace:*",
+    "@hugomrdias/commp-native": "workspace:*",
     "@hugomrdias/commp-wasm": "workspace:*",
     "@web3-storage/data-segment": "catalog:",
     "playwright-test": "^15.0.1",

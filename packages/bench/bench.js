@@ -3,6 +3,12 @@
  */
 
 import * as HasherFast from '@hugomrdias/commp-js'
+import {
+  create as createNative,
+  isNative,
+  digestAsync as nativeDigestAsync,
+  root as nativeRoot,
+} from '@hugomrdias/commp-native'
 import { create as createWasm, root as wasmRoot } from '@hugomrdias/commp-wasm'
 import * as Hasher from '@web3-storage/data-segment/multihash'
 import { Bench, formatNumber } from 'tinybench'
@@ -31,6 +37,22 @@ async function run() {
     .add('1MB - Rust WASM one-shot', () => {
       wasmRoot(oneMB)
     })
+
+  if (isNative) {
+    bench
+      .add('1MB - Rust Native N-API (sync)', () => {
+        const hasher = createNative()
+        hasher.write(oneMB)
+        hasher.digest()
+        hasher.free()
+      })
+      .add('1MB - Rust Native N-API one-shot', () => {
+        nativeRoot(oneMB)
+      })
+      .add('1MB - Rust Native N-API (async)', async () => {
+        await nativeDigestAsync(oneMB)
+      })
+  }
 
   await bench.run()
 }

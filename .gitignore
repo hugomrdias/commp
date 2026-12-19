@@ -5,8 +5,10 @@ dist/
 .turbo/
 .pnpm-store/
 
-# Rust, wasm-pack and compare output
+# Rust, wasm-pack, napi and compare output
 rs/commp/target/
+rs/commp-native/target/
+packages/commp-native/*.node
 pkg-bundler/
 compare/.build/
 

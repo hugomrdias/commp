@@ -1,0 +1,69 @@
+{
+  "name": "@hugomrdias/commp-native",
+  "version": "0.1.0",
+  "description": "Native Rust N-API CommP (Filecoin Piece Commitment) with hardware SHA-2, rayon parallelism, and automatic WASM fallback",
+  "keywords": [
+    "filecoin",
+    "commp",
+    "piece-commitment",
+    "napi",
+    "native",
+    "merkle-tree",
+    "fr32"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugomrdias/commp.git",
+    "directory": "packages/commp-native"
+  },
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "workerd": "./src/fallback.js",
+      "browser": "./src/fallback.js",
+      "edge-light": "./src/fallback.js",
+      "import": "./src/index.js"
+    },
+    "./wasm": {
+      "types": "./dist/fallback.d.ts",
+      "import": "./src/fallback.js"
+    }
+  },
+  "napi": {
+    "binaryName": "commp-native",
+    "packageName": "@hugomrdias/commp-native",
+    "targets": [
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build:native": "node scripts/build-native.js",
+    "build": "pnpm build:native && tsc -p tsconfig.json",
+    "clean": "rm -rf dist *.node",
+    "test": "tsc -p tests && mocha \"tests/*.test.js\"",
+    "lint": "biome check ."
+  },
+  "dependencies": {
+    "@hugomrdias/commp-wasm": "workspace:*"
+  },
+  "devDependencies": {
+    "@web3-storage/data-segment": "catalog:",
+    "mocha": "catalog:",
+    "typescript": "catalog:"
+  }
+}

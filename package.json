@@ -10,6 +10,7 @@
   "scripts": {
     "build": "turbo run build",
     "build:wasm": "pnpm --filter @hugomrdias/commp-wasm build:wasm",
+    "build:native": "pnpm --filter @hugomrdias/commp-native build:native",
     "test": "turbo run test",
     "lint": "turbo run lint",
     "lint:root": "biome check package.json biome.json pnpm-workspace.yaml tsconfig.base.json turbo.json .github compare",
