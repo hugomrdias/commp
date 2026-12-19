@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.6](https://github.com/hugomrdias/commp/compare/commp-wasm-v0.1.5...commp-wasm-v0.1.6) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** refresh inline WASM after cargo fmt and use cargo-zigbuild for musl ([815adba](https://github.com/hugomrdias/commp/commit/815adbafde7456cc6445e3cb9b012bbeb6cac546))
+
+
+### Performance Improvements
+
+* **commp-wasm:** add 8-lane SIMD128 SHA-256, v128 FR32, and persistent scratch buffer ([1e3bdd3](https://github.com/hugomrdias/commp/commit/1e3bdd3a4e063667ecf573d61020b1fd3dbdb116))
+* **commp-wasm:** shrink WASM to 20.9 KiB and reach ~251 MiB/s via unified rounds4 ([97312b9](https://github.com/hugomrdias/commp/commit/97312b9087a6b4e49e36e2e33639af6bbc24f557))
+
 ## [0.1.5](https://github.com/hugomrdias/commp/compare/commp-wasm-v0.1.4...commp-wasm-v0.1.5) (2026-11-19)
 
 
