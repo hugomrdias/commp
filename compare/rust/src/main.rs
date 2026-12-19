@@ -6,7 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use commp::CommPHasher;
 
@@ -58,7 +58,16 @@ fn main() {
             write_result(&mut out, result);
         }
         Some("frames") => frames(),
-        Some("bench") => bench(arg(1), arg(2) as usize, arg(3) as usize, arg(4) as usize),
+        Some("bench") => {
+            let warmup_ms = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(200);
+            bench(
+                arg(1),
+                arg(2) as usize,
+                arg(3) as usize,
+                arg(4) as usize,
+                warmup_ms,
+            );
+        }
         _ => fail("usage: commp-rust <info|hash|frames|bench> ..."),
     }
 }
@@ -166,10 +175,19 @@ fn write_result(out: &mut impl Write, result: HashResult) {
     .unwrap();
 }
 
-fn bench(size: u64, iters: usize, buf_size: usize, chunk: usize) {
+fn bench(size: u64, iters: usize, buf_size: usize, chunk: usize, warmup_ms: u64) {
     let buf = xorshift_buffer(buf_size);
     // Warm up caches and the CPU clock
-    hash_buffer(&buf, size.min(8 << 20), chunk);
+    if warmup_ms > 0 {
+        let warm_start = Instant::now();
+        let target = Duration::from_millis(warmup_ms);
+        loop {
+            hash_buffer(&buf, size.min(8 << 20), chunk);
+            if warm_start.elapsed() >= target {
+                break;
+            }
+        }
+    }
     let rss_base = max_rss();
 
     let mut root = [0u8; 32];
