@@ -33,17 +33,21 @@ const useZigbuild = process.argv.includes('--zigbuild')
 
 let triple
 let libName
-let rustTarget
+let cargoTarget
+let targetDirName
 
 if (explicitTarget) {
-  const entry = findTarget(explicitTarget)
+  // Support zigbuild glibc version suffixes such as `x86_64-unknown-linux-gnu.2.17`
+  const baseTarget = explicitTarget.split('.')[0]
+  const entry = findTarget(baseTarget)
   if (!entry) {
     console.error(`Unknown target: ${explicitTarget}`)
     process.exit(1)
   }
   triple = entry.triple
   libName = entry.lib
-  rustTarget = entry.rustTarget
+  cargoTarget = explicitTarget
+  targetDirName = entry.rustTarget
 } else {
   triple = detectPlatformTriple()
   if (!triple) {
@@ -61,20 +65,26 @@ if (explicitTarget) {
 }
 
 const cargoArgs = [useZigbuild ? 'zigbuild' : 'build', '--release']
-if (rustTarget) {
-  cargoArgs.push('--target', rustTarget)
+if (cargoTarget) {
+  cargoArgs.push('--target', cargoTarget)
 }
 
 const result = spawnSync('cargo', cargoArgs, {
   cwd: crateDir,
   stdio: 'inherit',
 })
+if (result.error?.code === 'ENOENT' && !explicitTarget) {
+  console.warn(
+    '@hugomrdias/commp-native: Rust toolchain (`cargo`) not found; skipping native build (WASM fallback will be used).'
+  )
+  process.exit(0)
+}
 if (result.status !== 0) {
   process.exit(result.status ?? 1)
 }
 
-const builtPath = rustTarget
-  ? join(crateDir, 'target', rustTarget, 'release', libName)
+const builtPath = targetDirName
+  ? join(crateDir, 'target', targetDirName, 'release', libName)
   : join(crateDir, 'target', 'release', libName)
 
 if (!existsSync(builtPath)) {
