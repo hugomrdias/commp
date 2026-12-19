@@ -38,6 +38,7 @@ jobs:
       - run: cargo test --lib --tests
       - run: cargo test --lib --tests --features parallel
       - run: cargo build --lib --release --target wasm32-unknown-unknown
+      - run: cargo check --manifest-path ../commp-native/Cargo.toml
 
   check:
     name: Build and check
@@ -91,3 +92,10 @@ jobs:
 
       - name: Run checks
         run: pnpm check
+
+  native:
+    name: Native prebuilds
+    uses: ./.github/workflows/build-native.yml
+    with:
+      upload-artifacts: false
+      run-tests: true

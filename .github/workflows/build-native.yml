@@ -1,0 +1,116 @@
+name: Build native addons
+
+on:
+  workflow_call:
+    inputs:
+      upload-artifacts:
+        description: Upload built .node binaries as workflow artifacts
+        type: boolean
+        default: false
+      run-tests:
+        description: Run native Mocha tests on matching host targets
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.triple }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            rust-target: aarch64-apple-darwin
+            triple: darwin-arm64
+            test: true
+          - runner: macos-15-intel
+            rust-target: x86_64-apple-darwin
+            triple: darwin-x64
+            test: true
+          - runner: ubuntu-latest
+            rust-target: x86_64-unknown-linux-gnu
+            triple: linux-x64-gnu
+            test: true
+          - runner: ubuntu-24.04-arm
+            rust-target: aarch64-unknown-linux-gnu
+            triple: linux-arm64-gnu
+            test: true
+          - runner: ubuntu-latest
+            rust-target: x86_64-unknown-linux-musl
+            triple: linux-x64-musl
+            musl: true
+            test: false
+          - runner: ubuntu-24.04-arm
+            rust-target: aarch64-unknown-linux-musl
+            triple: linux-arm64-musl
+            musl: true
+            test: false
+          - runner: windows-latest
+            rust-target: x86_64-pc-windows-msvc
+            triple: win32-x64-msvc
+            test: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm, Node.js, and dependencies
+        uses: pnpm/setup@v3
+        with:
+          cache: true
+          require-lockfile: true
+
+      - name: Install musl toolchain
+        if: matrix.musl == true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Set up Rust toolchain and target
+        working-directory: rs/commp-native
+        run: |
+          rustup show
+          rustup target add ${{ matrix.rust-target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rs/commp-native
+          key: ${{ matrix.triple }}
+
+      - name: Build native addon (glibc / darwin / windows)
+        if: matrix.musl != true
+        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.rust-target }}
+
+      - name: Build native addon (musl)
+        if: matrix.musl == true
+        env:
+          CC: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          RUSTFLAGS: -C target-feature=-crt-static
+        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.rust-target }}
+
+      - name: Test native addon
+        if: inputs.run-tests && matrix.test == true
+        run: |
+          pnpm --filter @hugomrdias/commp-wasm build
+          pnpm --filter @hugomrdias/commp-native exec tsc -p tsconfig.json
+          pnpm --filter @hugomrdias/commp-native exec tsc -p tests
+          pnpm --filter @hugomrdias/commp-native exec mocha "tests/*.test.js"
+
+      - name: Upload native binary
+        if: inputs.upload-artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: commp-native-${{ matrix.triple }}
+          path: packages/commp-native/commp-native.${{ matrix.triple }}.node
+          if-no-files-found: error

@@ -49,21 +49,25 @@
   "files": [
     "src",
     "dist",
+    "CHANGELOG.md",
     "README.md"
   ],
   "scripts": {
     "build:native": "node scripts/build-native.js",
     "build": "pnpm build:native && tsc -p tsconfig.json",
     "clean": "rm -rf dist *.node",
-    "test": "tsc -p tests && mocha \"tests/*.test.js\"",
+    "test": "tsc -p tests && mocha \"tests/*.test.js\" && pnpm test:workerd",
+    "test:workerd": "vitest run --config tests/workerd/vitest.config.js",
     "lint": "biome check ."
   },
   "dependencies": {
     "@hugomrdias/commp-wasm": "workspace:*"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
     "@web3-storage/data-segment": "catalog:",
     "mocha": "catalog:",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

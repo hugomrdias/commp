@@ -7,6 +7,9 @@
     "packages/commp-js": {
       "component": "commp-js"
     },
+    "packages/commp-native": {
+      "component": "commp-native"
+    },
     "packages/commp-wasm": {
       "component": "commp-wasm"
     }
