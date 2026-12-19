@@ -1,6 +1,6 @@
 # @hugomrdias/commp-wasm
 
-Fast CommP (Filecoin Piece Commitment) in Rust/WASM with 4-lane SIMD SHA-256. The WASM is inlined as base64, so there is no async init and no bundler configuration.
+Fast CommP (Filecoin Piece Commitment) in Rust/WASM with 8-lane (2×4 interleaved) SIMD128 SHA-256, v128 FR32 padding, and a persistent scratch buffer. The 20.9 KiB WASM binary is inlined as base64, so there is no async init and no bundler configuration.
 
 ## Install
 
