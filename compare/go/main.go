@@ -28,7 +28,9 @@ import (
 	"time"
 
 	commp "github.com/filecoin-project/go-fil-commp-hashhash"
+	"github.com/filecoin-project/go-fil-commp-hashhash/extrudinator"
 	"github.com/klauspost/cpuid/v2"
+	"golang.org/x/sys/cpu"
 )
 
 // Stdin is fed to the hasher in this cycle of sizes to exercise partial quads
@@ -50,16 +52,37 @@ func main() {
 	case "frames":
 		frames()
 	case "bench":
-		bench(parseInt(args[0]), int(parseInt(args[1])), parseInt(args[2]), parseInt(args[3]))
+		warmupMs := int64(200)
+		if len(args) >= 5 {
+			warmupMs = parseInt(args[4])
+		}
+		bench(parseInt(args[0]), int(parseInt(args[1])), parseInt(args[2]), parseInt(args[3]), warmupMs)
 	default:
 		fail("unknown command " + os.Args[1])
 	}
 }
 
+func goBackend() string {
+	if extrudinator.HasSIMDReduce() {
+		switch runtime.GOARCH {
+		case "amd64":
+			if cpu.X86.HasAVX512 && cpu.X86.HasAVX512VL && cpu.X86.HasAVX512BW {
+				return "extrudinator/AVX-512 x16"
+			}
+			if cpu.X86.HasAVX2 {
+				return "extrudinator/AVX2 x8"
+			}
+		case "arm64":
+			return "extrudinator/ARMv8 SHA2 x4"
+		}
+	}
+	return shaBackend()
+}
+
 func info() map[string]any {
 	return map[string]any{
 		"impl":       "go",
-		"backend":    shaBackend(),
+		"backend":    goBackend(),
 		"runtime":    runtime.Version(),
 		"os":         runtime.GOOS,
 		"arch":       runtime.GOARCH,
@@ -231,10 +254,19 @@ type run struct {
 	Allocs     uint64  `json:"allocs"`
 }
 
-func bench(size int64, iters int, bufSize int64, chunk int64) {
+func bench(size int64, iters int, bufSize int64, chunk int64, warmupMs int64) {
 	buf := xorshiftBuffer(bufSize)
 	// Warm up the goroutines' stacks, caches and the CPU clock
-	hashBuffer(buf, min(size, 8<<20), chunk)
+	if warmupMs > 0 {
+		warmStart := time.Now()
+		target := time.Duration(warmupMs) * time.Millisecond
+		for {
+			hashBuffer(buf, min(size, 8<<20), chunk)
+			if time.Since(warmStart) >= target {
+				break
+			}
+		}
+	}
 	runtime.GC()
 	rssBase := maxRSS()
 
