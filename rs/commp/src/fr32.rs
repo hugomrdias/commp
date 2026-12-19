@@ -14,7 +14,7 @@ const LIMB_MASK: u64 = u64::MAX >> 2;
 /// On wasm32 with SIMD128, shifts all 8 `v128` chunks directly in registers
 /// without intermediate stack arrays.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline(always)]
+#[inline(never)]
 pub fn fr32_pad(source: &[u8], output: &mut [u8; OUT_BYTES_PER_QUAD]) {
     use core::arch::wasm32::*;
 

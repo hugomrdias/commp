@@ -8,15 +8,9 @@ license = "MIT OR Apache-2.0"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
-# Scalar SHA-256 (raw `compress256` only) for zero commitments, lone leftover
-# nodes and native builds. On wasm32, +simd128 selects its SIMD message
-# schedule; leaves and tree nodes are hashed 8 at a time by the crate's own
-# `sha256::wasm` module.
-sha2 = { version = "0.11", default-features = false }
-
-# Behind the `parallel` feature: hashes large writes on all cores
+# Native dependencies: scalar SHA-256 fallback (`sha2`) and optional `rayon`
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sha2 = { version = "0.11", default-features = false }
 rayon = { version = "1.10", optional = true }
 
 # no_std on wasm32 (see lib.rs), so panics and allocation failures trap
@@ -48,9 +42,10 @@ strip = true
 opt-level = 3
 
 [package.metadata.wasm-pack.profile.release]
-# Maximum wasm-opt optimization with bulk memory and SIMD
+# Optimize for size with bulk memory and SIMD; rustc opt-level=3 keeps the
+# hot SIMD SHA-256 loop fast while -Os trims cold glue and avoids code bloat
 # --strip-producers drops toolchain metadata so builds are reproducible across machines
-wasm-opt = ["-O4", "--enable-bulk-memory", "--enable-simd", "--strip-producers"]
+wasm-opt = ["-Os", "--converge", "--enable-bulk-memory", "--enable-simd", "--strip-producers"]
 
 [lints.rust]
 # For benchmarks (compare/): `--cfg sha2_backend="soft"` (sha2's own switch)
