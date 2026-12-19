@@ -1,12 +1,53 @@
-//! 4-lane SHA-256 for wasm32 SIMD
+//! 8-lane (2x4 interleaved) SHA-256 for wasm32 SIMD
 //!
 //! sha2's `wasm32_simd128` backend only vectorizes the message schedule; the
 //! rounds of each compression stay scalar. Every leaf and every node on a tree
-//! level is independent, so here 4 messages are hashed at once, one per `u32`
-//! lane of a `v128`.
+//! level is independent, so here 8 messages are hashed at once across two
+//! independent `v128` chains (4 `u32` lanes each) to keep wide SIMD pipelines
+//! saturated despite SHA-256's serial round dependency chain.
 
 use super::{truncated_hash_64, IV, K, NODE_SIZE, PAD_KW};
 use core::arch::wasm32::*;
+
+/// Two independent 4-lane vectors processed in lockstep
+#[derive(Clone, Copy)]
+struct Pair(v128, v128);
+
+impl Pair {
+    #[inline(always)]
+    fn splat(x: u32) -> Self {
+        let v = u32x4_splat(x);
+        Pair(v, v)
+    }
+    #[inline(always)]
+    fn add(self, b: Self) -> Self {
+        Pair(u32x4_add(self.0, b.0), u32x4_add(self.1, b.1))
+    }
+    #[inline(always)]
+    fn add_splat(self, k: v128) -> Self {
+        Pair(u32x4_add(self.0, k), u32x4_add(self.1, k))
+    }
+    #[inline(always)]
+    fn xor(self, b: Self) -> Self {
+        Pair(v128_xor(self.0, b.0), v128_xor(self.1, b.1))
+    }
+    #[inline(always)]
+    fn and(self, b: Self) -> Self {
+        Pair(v128_and(self.0, b.0), v128_and(self.1, b.1))
+    }
+    #[inline(always)]
+    fn or(self, b: Self) -> Self {
+        Pair(v128_or(self.0, b.0), v128_or(self.1, b.1))
+    }
+    #[inline(always)]
+    fn shr(self, n: u32) -> Self {
+        Pair(u32x4_shr(self.0, n), u32x4_shr(self.1, n))
+    }
+    #[inline(always)]
+    fn rotr(self, n: u32) -> Self {
+        Pair(rotr(self.0, n), rotr(self.1, n))
+    }
+}
 
 /// wasm SIMD has no rotate instruction
 #[inline(always)]
@@ -39,13 +80,13 @@ fn transpose(r0: v128, r1: v128, r2: v128, r3: v128) -> [v128; 4] {
 /// moving the state
 macro_rules! round {
     ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $kw:expr) => {
-        let s1 = v128_xor(v128_xor(rotr($e, 6), rotr($e, 11)), rotr($e, 25));
-        let ch = v128_xor($g, v128_and($e, v128_xor($f, $g)));
-        let t1 = u32x4_add(u32x4_add($h, s1), u32x4_add(ch, $kw));
-        let s0 = v128_xor(v128_xor(rotr($a, 2), rotr($a, 13)), rotr($a, 22));
-        let maj = v128_or(v128_and($a, $b), v128_and($c, v128_or($a, $b)));
-        $d = u32x4_add($d, t1);
-        $h = u32x4_add(t1, u32x4_add(s0, maj));
+        let s1 = $e.rotr(6).xor($e.rotr(11)).xor($e.rotr(25));
+        let ch = $g.xor($e.and($f.xor($g)));
+        let t1 = $h.add(s1).add(ch.add($kw));
+        let s0 = $a.rotr(2).xor($a.rotr(13)).xor($a.rotr(22));
+        let maj = $a.and($b).or($c.and($a.or($b)));
+        $d = $d.add(t1);
+        $h = t1.add(s0.add(maj));
     };
 }
 
@@ -68,85 +109,94 @@ macro_rules! rounds8 {
 
 /// Add the input state back after 64 rounds
 #[inline(always)]
-fn finish(input: [v128; 8], s: [v128; 8]) -> [v128; 8] {
-    core::array::from_fn(|k| u32x4_add(input[k], s[k]))
+fn finish(input: [Pair; 8], s: [Pair; 8]) -> [Pair; 8] {
+    core::array::from_fn(|k| input[k].add(s[k]))
 }
 
 /// Compress the message block; `w` holds its 16 words and is used as the
 /// ring buffer for the message schedule
 #[inline(always)]
-fn compress_message(state: [v128; 8], w: &mut [v128; 16]) -> [v128; 8] {
+fn compress_message(state: [Pair; 8], w: &mut [Pair; 16]) -> [Pair; 8] {
     let mut s = state;
     for i in (0..64).step_by(8) {
         if i >= 16 {
             for j in i..i + 8 {
                 let w15 = w[(j - 15) & 15];
                 let w2 = w[(j - 2) & 15];
-                let s0 = v128_xor(v128_xor(rotr(w15, 7), rotr(w15, 18)), u32x4_shr(w15, 3));
-                let s1 = v128_xor(v128_xor(rotr(w2, 17), rotr(w2, 19)), u32x4_shr(w2, 10));
-                w[j & 15] = u32x4_add(u32x4_add(w[j & 15], s0), u32x4_add(w[(j - 7) & 15], s1));
+                let s0 = w15.rotr(7).xor(w15.rotr(18)).xor(w15.shr(3));
+                let s1 = w2.rotr(17).xor(w2.rotr(19)).xor(w2.shr(10));
+                w[j & 15] = w[j & 15].add(s0).add(w[(j - 7) & 15].add(s1));
             }
         }
-        rounds8!(s, i, |j| u32x4_add(w[j & 15], u32x4_splat(K[j])));
+        rounds8!(s, i, |j| w[j & 15].add_splat(u32x4_splat(K[j])));
     }
     finish(state, s)
 }
 
 /// Compress the constant padding block, whose schedule is precomputed
 #[inline(always)]
-fn compress_padding(state: [v128; 8]) -> [v128; 8] {
+fn compress_padding(state: [Pair; 8]) -> [Pair; 8] {
     let mut s = state;
     for i in (0..64).step_by(8) {
-        rounds8!(s, i, |j| u32x4_splat(PAD_KW[j]));
+        rounds8!(s, i, |j| Pair::splat(PAD_KW[j]));
     }
     finish(state, s)
 }
 
-/// Hash 4 independent 64-byte messages into truncated nodes
 #[inline(always)]
-fn hash4(msgs: &[[u8; 64]; 4], out: &mut [[u8; NODE_SIZE]; 4]) {
-    // w[i % 16] holds schedule word i of all 4 messages
-    let mut w = [u32x4_splat(0); 16];
-    for g in 0..4 {
-        // SAFETY: each message is 64 bytes, so offset 16 * g + 16 is in bounds;
-        // wasm loads have no alignment requirement
-        let [r0, r1, r2, r3] = core::array::from_fn(|m| unsafe {
-            bswap(v128_load(msgs[m].as_ptr().add(16 * g) as *const v128))
-        });
-        w[4 * g..4 * g + 4].copy_from_slice(&transpose(r0, r1, r2, r3));
-    }
+fn load_group4(msgs: &[[u8; 64]], g: usize) -> [v128; 4] {
+    let [r0, r1, r2, r3] = core::array::from_fn(|m| unsafe {
+        bswap(v128_load(msgs[m].as_ptr().add(16 * g) as *const v128))
+    });
+    transpose(r0, r1, r2, r3)
+}
 
-    let mid = compress_message(IV.map(|x| u32x4_splat(x)), &mut w);
-    let s = compress_padding(mid);
-
+#[inline(always)]
+fn store_group4(s: [v128; 8], out: &mut [[u8; NODE_SIZE]]) {
     let lo = transpose(s[0], s[1], s[2], s[3]);
     let hi = transpose(s[4], s[5], s[6], s[7]);
     for m in 0..4 {
         let node = &mut out[m];
-        // SAFETY: each node is 32 bytes; wasm stores have no alignment requirement
         unsafe {
             v128_store(node.as_mut_ptr() as *mut v128, bswap(lo[m]));
             v128_store(node.as_mut_ptr().add(16) as *mut v128, bswap(hi[m]));
         }
-        node[NODE_SIZE - 1] &= 0b0011_1111;
     }
 }
 
-/// Hash many 64-byte messages into truncated nodes, 4 at a time
-pub fn hash_many(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
-    let (msg_groups, msg_rest) = msgs.as_chunks::<4>();
-    let (out_groups, out_rest) = out[..msgs.len()].as_chunks_mut::<4>();
-    for (m, o) in msg_groups.iter().zip(out_groups) {
-        hash4(m, o);
+/// Hash 8 independent 64-byte messages into truncated nodes
+#[inline(always)]
+fn hash8(msgs: &[[u8; 64]; 8], out: &mut [[u8; NODE_SIZE]; 8]) {
+    let mut w = [Pair::splat(0); 16];
+    for g in 0..4 {
+        let a = load_group4(&msgs[..4], g);
+        let b = load_group4(&msgs[4..], g);
+        for k in 0..4 {
+            w[4 * g + k] = Pair(a[k], b[k]);
+        }
     }
-    // A lone message is cheaper scalar; 2 or 3 share one padded group,
-    // hashed by recursing so `hash4` is only inlined into the loop above
+
+    let mid = compress_message(IV.map(Pair::splat), &mut w);
+    let mut s = compress_padding(mid);
+    s[7] = s[7].and(Pair::splat(0xffff_ff3f));
+
+    store_group4(core::array::from_fn(|k| s[k].0), &mut out[..4]);
+    store_group4(core::array::from_fn(|k| s[k].1), &mut out[4..]);
+}
+
+/// Hash many 64-byte messages into truncated nodes, 8 at a time
+pub fn hash_many(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+    let (msg_groups, msg_rest) = msgs.as_chunks::<8>();
+    let (out_groups, out_rest) = out[..msgs.len()].as_chunks_mut::<8>();
+    for (m, o) in msg_groups.iter().zip(out_groups) {
+        hash8(m, o);
+    }
     match (msg_rest, out_rest) {
         ([], _) => {}
         ([msg], [node]) => *node = truncated_hash_64(msg),
         (rest, nodes) => {
-            let mut group = [[0u8; 64]; 4];
-            let mut out = [[0u8; NODE_SIZE]; 4];
+            let mut group = [[0u8; 64]; 8];
+            let mut out = [[0u8; NODE_SIZE]; 8];
             group[..rest.len()].copy_from_slice(rest);
             hash_many(&group, &mut out);
             nodes.copy_from_slice(&out[..nodes.len()]);

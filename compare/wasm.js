@@ -20,7 +20,7 @@ const num = (/** @type {number} */ i) => Number(args[i])
 function info() {
   return {
     impl: 'wasm',
-    backend: 'wasm simd128, 4 messages per SHA-256',
+    backend: 'wasm simd128, 8 messages per SHA-256 (2 vectors)',
     runtime: `node ${process.version} (V8 ${process.versions.v8})`,
     os: process.platform,
     arch: process.arch,

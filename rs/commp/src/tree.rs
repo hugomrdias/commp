@@ -60,16 +60,25 @@ pub fn reduce(
     mut height: usize,
     steps: usize,
 ) -> usize {
-    let mut next = [[0u8; NODE_SIZE]; BATCH_LEAVES / 2];
+    let mut alt = [[0u8; NODE_SIZE]; BATCH_LEAVES / 2];
+    let mut in_alt = false;
     for _ in 0..steps {
+        let (src, dst) = if in_alt {
+            (&mut alt[..], &mut nodes[..])
+        } else {
+            (&mut nodes[..], &mut alt[..])
+        };
         if len % 2 == 1 {
-            nodes[len] = get_zero_comm(height);
+            src[len] = get_zero_comm(height);
             len += 1;
         }
         len /= 2;
-        hash_many(as_pairs(&nodes[..len * 2]), &mut next[..len]);
-        nodes[..len].copy_from_slice(&next[..len]);
+        hash_many(as_pairs(&src[..len * 2]), &mut dst[..len]);
+        in_alt = !in_alt;
         height += 1;
+    }
+    if in_alt {
+        nodes[..len].copy_from_slice(&alt[..len]);
     }
     len
 }

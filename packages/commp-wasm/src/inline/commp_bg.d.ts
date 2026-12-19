@@ -15,12 +15,6 @@ export class CommPHasher {
      * Get the full multihash-encoded digest
      *
      * Returns: [code (varint 0x1011), size (varint), padding (varint), height (u8), root (32 bytes)]
-     *
-     * - `code`: 0x1011 = "fr32-sha256-trunc254-padded-binary-tree" multihash identifier
-     * - `size`: total digest size (padding_len + 1 + 32)
-     * - `padding`: bytes of zero-padding added to reach next power-of-two piece size
-     * - `height`: tree height (log2 of piece size / 32)
-     * - `root`: 32-byte Merkle root
      */
     digest(): Uint8Array;
     /**
@@ -37,9 +31,6 @@ export class CommPHasher {
     reset(): void;
     /**
      * Get just the 32-byte CommP root hash
-     *
-     * Returns the raw Merkle root without multihash encoding.
-     * Use `digest()` if you need the full multihash with metadata.
      */
     root(): Uint8Array;
     /**
@@ -49,6 +40,10 @@ export class CommPHasher {
      * exceed `MAX_PAYLOAD_SIZE`.
      */
     write(bytes: Uint8Array | number[]): void;
+    /**
+     * Write `len` bytes from the shared WASM input scratch buffer
+     */
+    write_scratch(len: number): void;
 }
 
 /**
@@ -69,4 +64,20 @@ export function digest(data: Uint8Array | number[]): Uint8Array;
  */
 export function root(data: Uint8Array | number[]): Uint8Array;
 
+/**
+ * One-shot root reading `len` bytes from the shared scratch buffer
+ */
+export function root_scratch(len: number): Uint8Array;
+
+/**
+ * Capacity in bytes of the shared input scratch buffer
+ */
+export function scratch_capacity(): number;
+
+/**
+ * Lazily allocate and return the linear-memory pointer of the shared input scratch buffer
+ */
+export function scratch_ptr(): number;
+
 export function __wbg_set_wasm(val: WebAssembly.Exports): void;
+export function __wbg_get_memory(): Uint8Array;
