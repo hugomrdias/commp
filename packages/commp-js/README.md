@@ -2,7 +2,7 @@
 
 Fast CommP (Filecoin Piece Commitment) in pure JavaScript, with no dependencies and no WebAssembly, streaming with O(log n) memory. Works in Node.js, browsers, Deno, Bun and Cloudflare Workers.
 
-For the fastest implementation use [`@hugomrdias/commp-wasm`](../commp-wasm).
+For faster implementations, use [`@hugomrdias/commp-native`](../commp-native) (Node.js/Bun with automatic WASM fallback) or [`@hugomrdias/commp-wasm`](../commp-wasm) (WASM-only for browsers, Node.js, Deno, Bun, and Cloudflare Workers).
 
 ## Install
 

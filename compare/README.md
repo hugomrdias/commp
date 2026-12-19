@@ -14,7 +14,7 @@ turned off, so a single machine shows both cases.
 ## Running
 
 You need Go ≥ 1.25, Rust via [rustup](https://rustup.rs/) (it installs the
-pinned 1.92.0 toolchain on first build) and Node ≥ 24. Linux and macOS are
+pinned 1.100.0 toolchain on first build) and Node ≥ 24. Linux and macOS are
 supported; on Windows use WSL.
 
 ```bash
@@ -83,7 +83,7 @@ of them total 302 GiB), `--label name`.
 | `go-nosha` (arm64)                                                  | `go-stdlib`, `GODEBUG=cpu.sha2=off`                                                                  | generic                                                                                                                                              |
 | `go-nosha-1core` (arm64)                                            | same, `GOMAXPROCS=1`                                                                                 | as `go-nosha`                                                                                                                                        |
 | `go-stdlib` (opt-in)                                                | go-fil-commp-hashhash with sha256-simd swapped for `crypto/sha256`                                   | `extrudinator` when supported, else `crypto/sha256`                                                                                                  |
-| `wasm`                                                              | `@hugomrdias/commp-wasm` (the committed inline build) in Node                                        | 4-lane SIMD128 in WASM, no hardware SHA                                                                                                              |
+| `wasm`                                                              | `@hugomrdias/commp-wasm` (the committed inline build) in Node                                        | 8-lane (2×4 interleaved) SIMD128 in WASM, no hardware SHA                                                                                            |
 
 Every variant reports the backend it chose (the `SHA-256 backend` column), so a
 results file shows what each run actually used.
