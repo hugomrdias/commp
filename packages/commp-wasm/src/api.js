@@ -25,12 +25,11 @@ import { decode as varintDecode } from './varint.js'
 let scratchOffset = 0
 let scratchCap = 0
 
-function getScratch() {
+function ensureScratch() {
   if (scratchCap === 0) {
     scratchOffset = wasmScratchPtr()
     scratchCap = wasmScratchCapacity()
   }
-  return { offset: scratchOffset, capacity: scratchCap }
 }
 
 /** Multihash code for fr32-sha2-256-trunc254-padded-binary-tree */
@@ -81,20 +80,22 @@ class Hasher {
     if (bytes.length === 0) {
       return this
     }
-    const { offset: ptr, capacity } = getScratch()
+    ensureScratch()
+    if (bytes.length <= scratchCap) {
+      getWasmMemory().set(bytes, scratchOffset)
+      this.#inner.write_scratch(bytes.length)
+      return this
+    }
     // Rust checks each chunk; check the whole write first so a rejected write
     // never leaves earlier chunks applied
-    if (
-      bytes.length > capacity &&
-      this.count() + BigInt(bytes.length) > MAX_PAYLOAD_SIZE
-    ) {
+    if (this.count() + BigInt(bytes.length) > MAX_PAYLOAD_SIZE) {
       throw new RangeError(
         `Writing ${bytes.length} bytes exceeds max payload size of ${MAX_PAYLOAD_SIZE}`
       )
     }
-    for (let offset = 0; offset < bytes.length; offset += capacity) {
-      const chunk = bytes.subarray(offset, offset + capacity)
-      getWasmMemory().set(chunk, ptr)
+    for (let offset = 0; offset < bytes.length; offset += scratchCap) {
+      const chunk = bytes.subarray(offset, offset + scratchCap)
+      getWasmMemory().set(chunk, scratchOffset)
       this.#inner.write_scratch(chunk.length)
     }
     return this
@@ -212,18 +213,18 @@ export function digest(payload) {
  * @returns {Uint8Array}
  */
 export function root(payload) {
-  const { offset: ptr, capacity } = getScratch()
-  if (payload.length <= capacity) {
+  ensureScratch()
+  if (payload.length <= scratchCap) {
     if (payload.length > 0) {
-      getWasmMemory().set(payload, ptr)
+      getWasmMemory().set(payload, scratchOffset)
     }
     return wasmRootScratch(payload.length)
   }
   const hasher = new WasmHasher()
   try {
-    for (let offset = 0; offset < payload.length; offset += capacity) {
-      const chunk = payload.subarray(offset, offset + capacity)
-      getWasmMemory().set(chunk, ptr)
+    for (let offset = 0; offset < payload.length; offset += scratchCap) {
+      const chunk = payload.subarray(offset, offset + scratchCap)
+      getWasmMemory().set(chunk, scratchOffset)
       hasher.write_scratch(chunk.length)
     }
     return hasher.root()

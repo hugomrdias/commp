@@ -81,9 +81,9 @@ pub(crate) mod scratch {
     use alloc::vec::Vec;
     use core::cell::UnsafeCell;
 
-    /// 64 full batches (~1 MiB): aligned to `BATCH_BYTES` so large writes stay on
-    /// the full-batch fast path without straddling quads across chunks.
-    pub const CAPACITY: usize = 64 * BATCH_QUADS * IN_BYTES_PER_QUAD;
+    /// 65 full batches (1,056,640 B): slightly over 1 MiB so a 1 MiB write or
+    /// one-shot `root()` finishes in a single JS→WASM transfer.
+    pub const CAPACITY: usize = 65 * BATCH_QUADS * IN_BYTES_PER_QUAD;
 
     struct ScratchCell(UnsafeCell<Vec<u8>>);
 

@@ -5,7 +5,7 @@
  */
 
 import { NODE_SIZE } from './constants.js'
-import { sha256x64Into } from './sha256.js'
+import { truncatedSha256x64Into } from './sha256.js'
 
 /**
  * Reusable buffer for concatenating two nodes before hashing (64 bytes)
@@ -24,7 +24,7 @@ export const CONCAT_BUFFER = new Uint8Array(NODE_SIZE * 2)
  */
 export function truncatedHash(data) {
   const result = new Uint8Array(NODE_SIZE)
-  truncatedHashInto(data, 0, result, 0)
+  truncatedSha256x64Into(data, 0, result, 0)
   return result
 }
 
@@ -38,7 +38,5 @@ export function truncatedHash(data) {
  * @param {number} outOffset - Byte offset of the 32-byte result in `out`
  */
 export function truncatedHashInto(data, offset, out, outOffset) {
-  sha256x64Into(data, offset, out, outOffset)
-  // Truncate: clear top 2 bits of last byte for field element representation
-  out[outOffset + NODE_SIZE - 1] &= 0b00111111
+  truncatedSha256x64Into(data, offset, out, outOffset)
 }

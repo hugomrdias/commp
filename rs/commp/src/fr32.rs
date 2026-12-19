@@ -39,10 +39,6 @@ pub fn fr32_pad(source: &[u8], output: &mut [u8; OUT_BYTES_PER_QUAD]) {
         let v3 = v128_load(src.add(48) as *const v128);
         let v4 = v128_load(src.add(64) as *const v128);
         let v5 = v128_load(src.add(80) as *const v128);
-        let v6 = v128_load(src.add(96) as *const v128);
-        // Load bytes 111..127 and shift down by 1 byte to get [source[112..127], 0]
-        let raw7 = v128_load(src.add(111) as *const v128);
-        let v7 = i8x16_shuffle::<1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16>(raw7, zero);
 
         // Element 0 (shift 0)
         v128_store(dst as *mut v128, v0);
@@ -62,9 +58,19 @@ pub fn fr32_pad(source: &[u8], output: &mut [u8; OUT_BYTES_PER_QUAD]) {
             v128_and(shift_left(v4, v5, 4), mask_top2),
         );
 
-        // Element 3 (shift 6; byte 127 of v7 is 0 so output[127] top 2 bits are already 0)
-        v128_store(dst.add(96) as *mut v128, shift_left(v5, v6, 6));
-        v128_store(dst.add(112) as *mut v128, shift_left(v6, v7, 6));
+        // Element 3 (shift 6 = load src[95..127] and shift right by 2; top 2 bits of byte 127 are 0)
+        let r0 = v128_load(src.add(95) as *const v128);
+        let r1 = v128_load(src.add(111) as *const v128);
+        let r0_hi = u64x2_shuffle::<1, 2>(r0, r1);
+        let r1_hi = u64x2_shuffle::<1, 2>(r1, zero);
+        v128_store(
+            dst.add(96) as *mut v128,
+            v128_or(u64x2_shr(r0, 2), i64x2_shl(r0_hi, 62)),
+        );
+        v128_store(
+            dst.add(112) as *mut v128,
+            v128_or(u64x2_shr(r1, 2), i64x2_shl(r1_hi, 62)),
+        );
     }
 }
 
@@ -103,6 +109,66 @@ pub fn fr32_pad(source: &[u8], output: &mut [u8; OUT_BYTES_PER_QUAD]) {
 
     for (bytes, limb) in output.as_chunks_mut::<8>().0.iter_mut().zip(out) {
         *bytes = limb.to_le_bytes();
+    }
+}
+
+/// FR32 pad `out.len()` consecutive 127-byte quads from `input` into `out`
+#[inline]
+pub fn fr32_pad_chunks(input: &[u8], out: &mut [core::mem::MaybeUninit<[u8; OUT_BYTES_PER_QUAD]>]) {
+    let quads = input.as_chunks::<IN_BYTES_PER_QUAD>().0;
+    debug_assert_eq!(quads.len(), out.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 support checked above, and lengths match `out.len()`
+            unsafe { fr32_pad_chunks_avx2(quads, out) };
+            return;
+        }
+    }
+    for (quad, dst) in quads.iter().zip(out.iter_mut()) {
+        // SAFETY: `fr32_pad` writes all 128 bytes without reading `output`
+        unsafe {
+            fr32_pad(quad, &mut *dst.as_mut_ptr());
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fr32_pad_chunks_avx2(
+    quads: &[[u8; IN_BYTES_PER_QUAD]],
+    out: &mut [core::mem::MaybeUninit<[u8; OUT_BYTES_PER_QUAD]>],
+) {
+    use core::arch::x86_64::*;
+
+    let mask_top2 = _mm256_set_epi64x(LIMB_MASK as i64, -1, -1, -1);
+    let mask_q3_zero = _mm256_set_epi64x(0, -1, -1, -1);
+
+    for (quad, dst_slot) in quads.iter().zip(out.iter_mut()) {
+        let src = quad.as_ptr();
+        let dst = dst_slot.as_mut_ptr() as *mut u8;
+
+        // Element 0 (shift 0)
+        let e0 = _mm256_and_si256(_mm256_loadu_si256(src as *const __m256i), mask_top2);
+        _mm256_storeu_si256(dst as *mut __m256i, e0);
+
+        // Element 1 (shift 2)
+        let cur1 = _mm256_loadu_si256(src.add(32) as *const __m256i);
+        let prev1 = _mm256_loadu_si256(src.add(24) as *const __m256i);
+        let e1 = _mm256_or_si256(_mm256_slli_epi64::<2>(cur1), _mm256_srli_epi64::<62>(prev1));
+        _mm256_storeu_si256(dst.add(32) as *mut __m256i, _mm256_and_si256(e1, mask_top2));
+
+        // Element 2 (shift 4)
+        let cur2 = _mm256_loadu_si256(src.add(64) as *const __m256i);
+        let prev2 = _mm256_loadu_si256(src.add(56) as *const __m256i);
+        let e2 = _mm256_or_si256(_mm256_slli_epi64::<4>(cur2), _mm256_srli_epi64::<60>(prev2));
+        _mm256_storeu_si256(dst.add(64) as *mut __m256i, _mm256_and_si256(e2, mask_top2));
+
+        // Element 3 (shift 6: reads bytes 95..127 and shifts right by 2; top 2 bits of byte 127 are 0)
+        let r = _mm256_loadu_si256(src.add(95) as *const __m256i);
+        let r_next = _mm256_and_si256(_mm256_permute4x64_epi64::<0x39>(r), mask_q3_zero);
+        let e3 = _mm256_or_si256(_mm256_srli_epi64::<2>(r), _mm256_slli_epi64::<62>(r_next));
+        _mm256_storeu_si256(dst.add(96) as *mut __m256i, e3);
     }
 }
 
@@ -177,6 +243,17 @@ mod tests {
             fr32_pad_bytes(quad, &mut expected);
             fr32_pad(quad, &mut actual);
             assert_eq!(actual, expected);
+        }
+
+        let flat_in: Vec<u8> = quads.iter().flat_map(|q| q.iter().copied()).collect();
+        let mut flat_out =
+            vec![core::mem::MaybeUninit::<[u8; OUT_BYTES_PER_QUAD]>::uninit(); quads.len()];
+        fr32_pad_chunks(&flat_in, &mut flat_out);
+        for (quad, actual) in quads.iter().zip(flat_out.iter()) {
+            let mut expected = [0u8; OUT_BYTES_PER_QUAD];
+            fr32_pad_bytes(quad, &mut expected);
+            // SAFETY: `fr32_pad_chunks` initialized every element
+            assert_eq!(unsafe { actual.assume_init() }, expected);
         }
     }
 

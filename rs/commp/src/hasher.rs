@@ -1,6 +1,6 @@
 //! Streaming CommP hasher
 
-use crate::fr32::{fr32_pad, zero_padding};
+use crate::fr32::{fr32_pad, fr32_pad_chunks, zero_padding};
 use crate::multihash::encode_digest;
 use crate::sha256::hash_many;
 use crate::tree::{reduce, Stack};
@@ -11,11 +11,30 @@ use crate::{
 #[cfg(any(test, not(target_arch = "wasm32")))]
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
 /// Payload bytes in a full batch
 const BATCH_BYTES: usize = BATCH_QUADS * IN_BYTES_PER_QUAD;
+
+/// Quads padded and hashed together in the L1-hot fused path (16 quads = 32 leaves)
+const SUB_QUADS: usize = 16;
+
+/// Input bytes per sub-batch
+const SUB_BYTES: usize = SUB_QUADS * IN_BYTES_PER_QUAD;
+
+/// Leaves per sub-batch (2 per quad)
+const SUB_LEAVES: usize = SUB_QUADS * 2;
+
+/// Number of full batches combined into one macro-batch (reduces SIMD tail overhead 8x)
+const MACRO_BATCHES: usize = 8;
+
+/// Payload bytes in a macro-batch
+const MACRO_BYTES: usize = MACRO_BATCHES * BATCH_BYTES;
+
+/// Stack slot of a macro-batch's subtree root (`MACRO_BATCHES * BATCH_LEAVES = 2^MACRO_LEVEL`)
+const MACRO_LEVEL: usize = BATCH_LEVEL + 3;
 
 /// Smallest run of full batches in one `write()` worth spreading over threads
 #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
@@ -116,15 +135,67 @@ fn max_payload_message(len: usize) -> String {
     String::from(format_max_payload(len, &mut buf))
 }
 
+/// View a slice of initialized `MaybeUninit<T>` values as `&[T]`
+#[inline(always)]
+unsafe fn assume_init_slice<T>(slice: &[MaybeUninit<T>]) -> &[T] {
+    core::slice::from_raw_parts(slice.as_ptr() as *const T, slice.len())
+}
+
+/// Hash one full batch of raw input bytes into 16 level-5 nodes (all full SIMD lanes)
+#[inline(never)]
+fn hash_batch_to_level5(input: &[u8], out: &mut [MaybeUninit<[u8; NODE_SIZE]>; 16]) {
+    debug_assert_eq!(input.len(), BATCH_BYTES);
+    let mut pad = [MaybeUninit::<[u8; OUT_BYTES_PER_QUAD]>::uninit(); SUB_QUADS];
+    let mut nodes = [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); BATCH_LEAVES];
+    for (k, chunk) in input.chunks_exact(SUB_BYTES).enumerate() {
+        fr32_pad_chunks(chunk, &mut pad);
+        // SAFETY: `fr32_pad_chunks` initialized all `SUB_QUADS` entries of `pad`
+        hash_many(
+            as_messages(unsafe { assume_init_slice(&pad) }),
+            &mut nodes[k * SUB_LEAVES..(k + 1) * SUB_LEAVES],
+        );
+    }
+    // 256 -> 128 -> 64 -> 32 -> 16 (every step is a multiple of 16)
+    let remaining = reduce(&mut nodes, BATCH_LEAVES, 1, 4);
+    debug_assert_eq!(remaining, 16);
+    out.copy_from_slice(&nodes[..16]);
+}
+
+/// Root of the subtree over one full batch of raw input bytes (fused FR32 + hashing)
+#[inline(never)]
+fn hash_batch_root(input: &[u8]) -> [u8; NODE_SIZE] {
+    let mut l5 = [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); 16];
+    hash_batch_to_level5(input, &mut l5);
+    reduce(&mut l5, 16, 5, 4);
+    // SAFETY: `reduce` leaves the root initialized at index 0
+    unsafe { l5[0].assume_init() }
+}
+
+/// Root of the subtree over `MACRO_BATCHES` full batches of raw input bytes
+#[inline(never)]
+fn hash_macro_batch(input: &[u8]) -> [u8; NODE_SIZE] {
+    debug_assert_eq!(input.len(), MACRO_BYTES);
+    let mut l5 = [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); MACRO_BATCHES * 16];
+    for (b, chunk) in input.chunks_exact(BATCH_BYTES).enumerate() {
+        let slot: &mut [MaybeUninit<[u8; NODE_SIZE]>; 16] =
+            (&mut l5[b * 16..(b + 1) * 16]).try_into().unwrap();
+        hash_batch_to_level5(chunk, slot);
+    }
+    // 128 -> 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 (single SIMD tail per 2048 leaves)
+    reduce(&mut l5, MACRO_BATCHES * 16, 5, 7);
+    // SAFETY: `reduce` leaves the root initialized at index 0
+    unsafe { l5[0].assume_init() }
+}
+
 /// Root of the subtree over one full batch of FR32-padded quads
 #[inline(always)]
 fn batch_root(quads: &[[u8; OUT_BYTES_PER_QUAD]]) -> [u8; NODE_SIZE] {
     debug_assert_eq!(quads.len(), BATCH_QUADS);
-    // SAFETY: all-zero bytes are valid; avoids unrolled literal stores in WASM
-    let mut nodes: [[u8; NODE_SIZE]; BATCH_LEAVES] = unsafe { core::mem::zeroed() };
+    let mut nodes = [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); BATCH_LEAVES];
     hash_many(as_messages(quads), &mut nodes);
     reduce(&mut nodes, BATCH_LEAVES, 1, BATCH_LEVEL);
-    nodes[0]
+    // SAFETY: `reduce` leaves the root initialized at index 0
+    unsafe { nodes[0].assume_init() }
 }
 
 /// View FR32-padded quads as their 64-byte halves (one message per leaf)
@@ -203,26 +274,48 @@ impl CommPHasher {
         use rayon::prelude::*;
 
         debug_assert_eq!(self.batch_len, 0);
+        // When aligned to `MACRO_LEVEL` and large enough, hash macro-batches
+        // (130 KiB each) to cut both rayon scheduling overhead and SIMD tail
+        // waste by 8x.
+        if (self.stack.count & ((1u64 << MACRO_LEVEL) - 1)) == 0
+            && input.len() >= MACRO_BYTES * rayon::current_num_threads().max(4)
+        {
+            let max_macros = PARALLEL_GROUP / MACRO_BATCHES;
+            let count = (input.len() / MACRO_BYTES).min(max_macros);
+            let mut roots =
+                [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); PARALLEL_GROUP / MACRO_BATCHES];
+            roots[..count]
+                .par_iter_mut()
+                .zip(input[..count * MACRO_BYTES].par_chunks_exact(MACRO_BYTES))
+                .for_each(|(root, chunk)| {
+                    root.write(hash_macro_batch(chunk));
+                });
+            for root in &roots[..count] {
+                // SAFETY: every slot in `roots[..count]` was written above
+                self.stack.push_at(
+                    unsafe { root.assume_init() },
+                    MACRO_LEVEL,
+                    &mut self.concat_buffer,
+                );
+            }
+            return count * MACRO_BYTES;
+        }
+
         let count = (input.len() / BATCH_BYTES).min(PARALLEL_GROUP);
-        let mut roots = [[0u8; NODE_SIZE]; PARALLEL_GROUP];
+        let mut roots = [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); PARALLEL_GROUP];
         roots[..count]
             .par_iter_mut()
             .zip(input[..count * BATCH_BYTES].par_chunks_exact(BATCH_BYTES))
             .for_each(|(root, batch)| {
-                let mut padded = [[0u8; OUT_BYTES_PER_QUAD]; BATCH_QUADS];
-                for (quad, out) in batch
-                    .as_chunks::<IN_BYTES_PER_QUAD>()
-                    .0
-                    .iter()
-                    .zip(&mut padded)
-                {
-                    fr32_pad(quad, out);
-                }
-                *root = batch_root(&padded);
+                root.write(hash_batch_root(batch));
             });
-        for &root in &roots[..count] {
-            self.stack
-                .push_at(root, BATCH_LEVEL, &mut self.concat_buffer);
+        for root in &roots[..count] {
+            // SAFETY: every slot in `roots[..count]` was written above
+            self.stack.push_at(
+                unsafe { root.assume_init() },
+                BATCH_LEVEL,
+                &mut self.concat_buffer,
+            );
         }
         count * BATCH_BYTES
     }
@@ -266,17 +359,20 @@ impl CommPHasher {
                 read_pos += self.push_batches_parallel(&bytes[read_pos..]);
                 continue;
             }
+            if self.batch_len == 0
+                && (self.stack.count & ((1u64 << MACRO_LEVEL) - 1)) == 0
+                && len - read_pos >= MACRO_BYTES
+            {
+                let root = hash_macro_batch(&bytes[read_pos..read_pos + MACRO_BYTES]);
+                self.stack
+                    .push_at(root, MACRO_LEVEL, &mut self.concat_buffer);
+                read_pos += MACRO_BYTES;
+                continue;
+            }
             if self.batch_len == 0 && len - read_pos >= BATCH_BYTES {
-                self.ensure_batch();
-                for (quad, out) in bytes[read_pos..read_pos + BATCH_BYTES]
-                    .as_chunks::<IN_BYTES_PER_QUAD>()
-                    .0
-                    .iter()
-                    .zip(&mut self.batch)
-                {
-                    fr32_pad(quad, out);
-                }
-                self.flush_batch();
+                let root = hash_batch_root(&bytes[read_pos..read_pos + BATCH_BYTES]);
+                self.stack
+                    .push_at(root, BATCH_LEVEL, &mut self.concat_buffer);
                 read_pos += BATCH_BYTES;
                 continue;
             }
@@ -301,7 +397,7 @@ impl CommPHasher {
         // Leaves of the partial batch, plus the buffered partial quad (or an
         // all-zero quad for empty input). The batch is never full at rest, so
         // everything fits in one batch.
-        let mut nodes: [[u8; NODE_SIZE]; BATCH_LEAVES] = unsafe { core::mem::zeroed() };
+        let mut nodes = [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); BATCH_LEAVES];
         let mut len = self.batch_len * 2;
         hash_many(
             as_messages(&self.batch[..self.batch_len]),
@@ -310,9 +406,15 @@ impl CommPHasher {
         if self.offset > 0 || self.bytes_written == 0 {
             let mut buffer = self.buffer;
             buffer[self.offset..].fill(0);
-            let mut tail = [[0u8; OUT_BYTES_PER_QUAD]; 1];
-            fr32_pad(&buffer, &mut tail[0]);
-            hash_many(as_messages(&tail), &mut nodes[len..len + 2]);
+            let mut tail = [MaybeUninit::<[u8; OUT_BYTES_PER_QUAD]>::uninit(); 1];
+            // SAFETY: `fr32_pad` writes all 128 bytes without reading `output`
+            unsafe {
+                fr32_pad(&buffer, &mut *tail[0].as_mut_ptr());
+                hash_many(
+                    as_messages(assume_init_slice(&tail)),
+                    &mut nodes[len..len + 2],
+                );
+            }
             len += 2;
         }
 
@@ -322,7 +424,8 @@ impl CommPHasher {
         if self.stack.count == 0 {
             let steps = len.next_power_of_two().trailing_zeros() as usize;
             reduce(&mut nodes, len, 1, steps);
-            return ((steps + 1) as u8, nodes[0]);
+            // SAFETY: `reduce` leaves the root initialized at index 0
+            return ((steps + 1) as u8, unsafe { nodes[0].assume_init() });
         }
 
         // Pad the partial batch with zero leaves to a full batch. Since the
@@ -332,7 +435,8 @@ impl CommPHasher {
         if len > 0 {
             let mut concat = [0u8; 64];
             reduce(&mut nodes, len, 1, BATCH_LEVEL);
-            stack.push_at(nodes[0], BATCH_LEVEL, &mut concat);
+            // SAFETY: `reduce` leaves the root initialized at index 0
+            stack.push_at(unsafe { nodes[0].assume_init() }, BATCH_LEVEL, &mut concat);
         }
         stack.fold()
     }
