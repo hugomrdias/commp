@@ -827,7 +827,7 @@ function median(xs) {
  * @param {number} chunk
  * @param {number} [warmupMs]
  */
-function benchOne(v, size, iters, buf, chunk, warmupMs = 200) {
+function benchOne(v, size, iters, buf, chunk, warmupMs = 500) {
   const out = JSON.parse(
     exec(v, [
       'bench',
@@ -881,7 +881,7 @@ function bench() {
       process.stderr.write(
         `bench: ${v.id} ${formatSize(size)} (${formatSize(chunk)} chunks) x${iters} ... `
       )
-      const r = benchOne(v, size, iters, Math.min(size, config.buf), chunk, 200)
+      const r = benchOne(v, size, iters, Math.min(size, config.buf), chunk, 500)
       log(
         `${r.mibps.toFixed(1)} ± ${r.mibpsSpreadPct.toFixed(1)}% MiB/s, ${r.cores.toFixed(2)} cores`
       )

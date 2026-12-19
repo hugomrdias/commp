@@ -112,7 +112,7 @@ and `cpu.avx=off`). `sha256-simd` ignores `GODEBUG`, so `go-generic` /
   omitted, each size runs with 1 MiB streaming writes, and the largest size
   (≥ 16 MiB) also runs with 16 MiB bulk writes so multi-core Rust isn't
   penalized by per-MiB sync barriers. Data generation and process startup are
-  excluded, and a 200 ms time-bounded warm-up runs first. The table shows
+  excluded, and a 500 ms time-bounded warm-up runs first. The table shows
   `median ± MAD%` over at least 5 runs. CPU cores is user plus system CPU time
   divided by wall time. Every implementation must also return the same root for
   each `(size, chunk)` pair.

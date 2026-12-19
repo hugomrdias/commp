@@ -164,7 +164,7 @@ function hashBuffer(buf, size, chunk) {
  * @param {number} chunk
  * @param {number} [warmupMs]
  */
-function bench(size, iters, bufSize, chunk, warmupMs = 200) {
+function bench(size, iters, bufSize, chunk, warmupMs = 500) {
   const buf = xorshiftBuffer(bufSize)
   // Warm up the JIT, caches and the CPU clock
   if (warmupMs > 0) {
@@ -230,7 +230,7 @@ switch (command) {
           num(1),
           num(2),
           num(3),
-          args[4] === undefined ? 200 : num(4)
+          args[4] === undefined ? 500 : num(4)
         )
       )
     )
