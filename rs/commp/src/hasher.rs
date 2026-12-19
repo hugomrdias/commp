@@ -274,12 +274,50 @@ impl CommPHasher {
         use rayon::prelude::*;
 
         debug_assert_eq!(self.batch_len, 0);
+        let min_macro_bytes = MACRO_BYTES * rayon::current_num_threads().max(4);
+        let mut input = input;
+        let mut consumed = 0;
+
+        // If misaligned to `MACRO_LEVEL` and enough input remains for parallel
+        // macro-batches afterward, hash just enough single batches (1..7) to
+        // reach alignment so the macro-batch path below runs for the rest of
+        // the write.
+        let rem_batches = ((self.stack.count >> BATCH_LEVEL) as usize) & (MACRO_BATCHES - 1);
+        if rem_batches != 0 {
+            let align = MACRO_BATCHES - rem_batches;
+            if input.len() >= align * BATCH_BYTES + min_macro_bytes {
+                if align >= PARALLEL_MIN_BATCHES {
+                    let mut roots = [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); MACRO_BATCHES];
+                    roots[..align]
+                        .par_iter_mut()
+                        .zip(input[..align * BATCH_BYTES].par_chunks_exact(BATCH_BYTES))
+                        .for_each(|(root, batch)| {
+                            root.write(hash_batch_root(batch));
+                        });
+                    for root in &roots[..align] {
+                        // SAFETY: every slot in `roots[..align]` was written above
+                        self.stack.push_at(
+                            unsafe { root.assume_init() },
+                            BATCH_LEVEL,
+                            &mut self.concat_buffer,
+                        );
+                    }
+                } else {
+                    for batch in input[..align * BATCH_BYTES].chunks_exact(BATCH_BYTES) {
+                        let root = hash_batch_root(batch);
+                        self.stack
+                            .push_at(root, BATCH_LEVEL, &mut self.concat_buffer);
+                    }
+                }
+                consumed = align * BATCH_BYTES;
+                input = &input[consumed..];
+            }
+        }
+
         // When aligned to `MACRO_LEVEL` and large enough, hash macro-batches
         // (130 KiB each) to cut both rayon scheduling overhead and SIMD tail
         // waste by 8x.
-        if (self.stack.count & ((1u64 << MACRO_LEVEL) - 1)) == 0
-            && input.len() >= MACRO_BYTES * rayon::current_num_threads().max(4)
-        {
+        if (self.stack.count & ((1u64 << MACRO_LEVEL) - 1)) == 0 && input.len() >= min_macro_bytes {
             let max_macros = PARALLEL_GROUP / MACRO_BATCHES;
             let count = (input.len() / MACRO_BYTES).min(max_macros);
             let mut roots =
@@ -298,7 +336,7 @@ impl CommPHasher {
                     &mut self.concat_buffer,
                 );
             }
-            return count * MACRO_BYTES;
+            return consumed + count * MACRO_BYTES;
         }
 
         let count = (input.len() / BATCH_BYTES).min(PARALLEL_GROUP);
@@ -317,7 +355,7 @@ impl CommPHasher {
                 &mut self.concat_buffer,
             );
         }
-        count * BATCH_BYTES
+        consumed + count * BATCH_BYTES
     }
 
     /// Core write implementation shared by native and wasm32 entry points
@@ -774,5 +812,36 @@ mod tests {
         fresh.write(&data2).unwrap();
         assert_eq!(hasher.digest(), fresh.digest());
         assert_eq!(32u64 << hasher.height(), 128);
+    }
+
+    #[test]
+    fn test_misaligned_macro_batch_recovery() {
+        let chunk = 2 * 1024 * 1024;
+        // Case 1: first 2 MiB write leaves 1 batch mod 8 plus 128 B; flushing
+        // at the start of the second write yields 2 mod 8 (align = 6 >= 4).
+        let total1 = chunk * 2;
+        let data1: Vec<u8> = (0..total1)
+            .map(|i: usize| (i.wrapping_mul(31) >> 3) as u8)
+            .collect();
+        let mut oneshot1 = CommPHasher::new();
+        oneshot1.write(&data1).unwrap();
+        let mut streamed1 = CommPHasher::new();
+        streamed1.write(&data1[..chunk]).unwrap();
+        streamed1.write(&data1[chunk..]).unwrap();
+        assert_eq!(streamed1.digest(), oneshot1.digest());
+
+        // Case 2: first write leaves 5 batches plus 128 B; flushing at the
+        // start of the second write yields 6 mod 8 (align = 2 < 4).
+        let split2 = 5 * BATCH_BYTES + 128;
+        let total2 = split2 + chunk;
+        let data2: Vec<u8> = (0..total2)
+            .map(|i: usize| (i.wrapping_mul(17) >> 2) as u8)
+            .collect();
+        let mut oneshot2 = CommPHasher::new();
+        oneshot2.write(&data2).unwrap();
+        let mut streamed2 = CommPHasher::new();
+        streamed2.write(&data2[..split2]).unwrap();
+        streamed2.write(&data2[split2..]).unwrap();
+        assert_eq!(streamed2.digest(), oneshot2.digest());
     }
 }
