@@ -59,7 +59,7 @@ fn main() {
         }
         Some("frames") => frames(),
         Some("bench") => {
-            let warmup_ms = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(200);
+            let warmup_ms = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(500);
             bench(
                 arg(1),
                 arg(2) as usize,

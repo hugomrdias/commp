@@ -52,7 +52,7 @@ func main() {
 	case "frames":
 		frames()
 	case "bench":
-		warmupMs := int64(200)
+		warmupMs := int64(500)
 		if len(args) >= 5 {
 			warmupMs = parseInt(args[4])
 		}
