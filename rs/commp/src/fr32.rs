@@ -11,9 +11,72 @@ const LIMB_MASK: u64 = u64::MAX >> 2;
 /// FR32 inserts 2 zero bits every 254 bits (31.75 bytes): Fr element `k`
 /// is the source shifted left by `2k` bits, its top 2 bits cleared.
 ///
+/// On wasm32 with SIMD128, shifts all 8 `v128` chunks directly in registers
+/// without intermediate stack arrays.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+pub fn fr32_pad(source: &[u8], output: &mut [u8; OUT_BYTES_PER_QUAD]) {
+    use core::arch::wasm32::*;
+
+    let source: &[u8; IN_BYTES_PER_QUAD] = source[..IN_BYTES_PER_QUAD].try_into().unwrap();
+    let src = source.as_ptr();
+    let dst = output.as_mut_ptr();
+    let mask_top2 = u64x2(u64::MAX, LIMB_MASK);
+    let zero = u64x2_splat(0);
+
+    #[inline(always)]
+    fn shift_left(prev: v128, cur: v128, s: u32) -> v128 {
+        let carry_src = u64x2_shuffle::<1, 2>(prev, cur);
+        v128_or(i64x2_shl(cur, s), u64x2_shr(carry_src, 64 - s))
+    }
+
+    // SAFETY: `source` is 127 bytes (max read is 111 + 16 = 127), `output` is
+    // 128 bytes; wasm32 v128 loads/stores have no alignment requirement.
+    unsafe {
+        let v0 = v128_load(src as *const v128);
+        let v1 = v128_load(src.add(16) as *const v128);
+        let v2 = v128_load(src.add(32) as *const v128);
+        let v3 = v128_load(src.add(48) as *const v128);
+        let v4 = v128_load(src.add(64) as *const v128);
+        let v5 = v128_load(src.add(80) as *const v128);
+        let v6 = v128_load(src.add(96) as *const v128);
+        // Load bytes 111..127 and shift down by 1 byte to get [source[112..127], 0]
+        let raw7 = v128_load(src.add(111) as *const v128);
+        let v7 = i8x16_shuffle::<1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16>(raw7, zero);
+
+        // Element 0 (shift 0)
+        v128_store(dst as *mut v128, v0);
+        v128_store(dst.add(16) as *mut v128, v128_and(v1, mask_top2));
+
+        // Element 1 (shift 2)
+        v128_store(dst.add(32) as *mut v128, shift_left(v1, v2, 2));
+        v128_store(
+            dst.add(48) as *mut v128,
+            v128_and(shift_left(v2, v3, 2), mask_top2),
+        );
+
+        // Element 2 (shift 4)
+        v128_store(dst.add(64) as *mut v128, shift_left(v3, v4, 4));
+        v128_store(
+            dst.add(80) as *mut v128,
+            v128_and(shift_left(v4, v5, 4), mask_top2),
+        );
+
+        // Element 3 (shift 6; byte 127 of v7 is 0 so output[127] top 2 bits are already 0)
+        v128_store(dst.add(96) as *mut v128, shift_left(v5, v6, 6));
+        v128_store(dst.add(112) as *mut v128, shift_left(v6, v7, 6));
+    }
+}
+
+/// FR32 pad a 127-byte quad into a 128-byte output buffer
+///
+/// FR32 inserts 2 zero bits every 254 bits (31.75 bytes): Fr element `k`
+/// is the source shifted left by `2k` bits, its top 2 bits cleared.
+///
 /// Works on the quad as 16 little-endian `u64`s, so each shift moves 64
 /// bits at once and the carry from the byte below comes from the limb
 /// below. ~7x faster than shifting byte by byte, and LLVM vectorizes it.
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 #[inline(always)]
 pub fn fr32_pad(source: &[u8], output: &mut [u8; OUT_BYTES_PER_QUAD]) {
     let source: &[u8; IN_BYTES_PER_QUAD] = source[..IN_BYTES_PER_QUAD].try_into().unwrap();

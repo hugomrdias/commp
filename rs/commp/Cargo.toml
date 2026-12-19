@@ -9,12 +9,9 @@ license = "MIT OR Apache-2.0"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# no_std on wasm32 (see lib.rs), so panics and allocation failures trap
-# instead of pulling in std's formatting and dlmalloc
-wasm-bindgen = { version = "0.2", default-features = false }
 # Scalar SHA-256 (raw `compress256` only) for zero commitments, lone leftover
 # nodes and native builds. On wasm32, +simd128 selects its SIMD message
-# schedule; leaves and tree nodes are hashed 4 at a time by the crate's own
+# schedule; leaves and tree nodes are hashed 8 at a time by the crate's own
 # `sha256::wasm` module.
 sha2 = { version = "0.11", default-features = false }
 
@@ -22,8 +19,11 @@ sha2 = { version = "0.11", default-features = false }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = { version = "1.10", optional = true }
 
-# Smaller than std's dlmalloc; realloc-in-place is unused and costs size
+# no_std on wasm32 (see lib.rs), so panics and allocation failures trap
+# instead of pulling in std's formatting and dlmalloc.
+# talc is smaller than std's dlmalloc; realloc-in-place is unused and costs size.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", default-features = false }
 talc = { version = "5.1.1", features = ["disable-realloc-in-place"] }
 
 [features]

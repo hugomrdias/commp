@@ -24,12 +24,6 @@ export class CommPHasher {
      * Get the full multihash-encoded digest
      *
      * Returns: [code (varint 0x1011), size (varint), padding (varint), height (u8), root (32 bytes)]
-     *
-     * - `code`: 0x1011 = "fr32-sha256-trunc254-padded-binary-tree" multihash identifier
-     * - `size`: total digest size (padding_len + 1 + 32)
-     * - `padding`: bytes of zero-padding added to reach next power-of-two piece size
-     * - `height`: tree height (log2 of piece size / 32)
-     * - `root`: 32-byte Merkle root
      * @returns {Uint8Array}
      */
     digest() {
@@ -70,9 +64,6 @@ export class CommPHasher {
     }
     /**
      * Get just the 32-byte CommP root hash
-     *
-     * Returns the raw Merkle root without multihash encoding.
-     * Use `digest()` if you need the full multihash with metadata.
      * @returns {Uint8Array}
      */
     root() {
@@ -101,6 +92,23 @@ export class CommPHasher {
             const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export2);
             const len0 = WASM_VECTOR_LEN;
             wasm.commphasher_write(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeFromExternrefTable0(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Write `len` bytes from the shared WASM input scratch buffer
+     * @param {number} len
+     */
+    write_scratch(len) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.commphasher_write_scratch(retptr, this.__wbg_ptr, len);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             if (r1) {
@@ -171,6 +179,48 @@ export function root(data) {
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }
+}
+
+/**
+ * One-shot root reading `len` bytes from the shared scratch buffer
+ * @param {number} len
+ * @returns {Uint8Array}
+ */
+export function root_scratch(len) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        wasm.root_scratch(retptr, len);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeFromExternrefTable0(r2);
+        }
+        var v1 = getArrayU8FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export(r0, r1 * 1, 1);
+        return v1;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Capacity in bytes of the shared input scratch buffer
+ * @returns {number}
+ */
+export function scratch_capacity() {
+    const ret = wasm.scratch_capacity();
+    return ret >>> 0;
+}
+
+/**
+ * Lazily allocate and return the linear-memory pointer of the shared input scratch buffer
+ * @returns {number}
+ */
+export function scratch_ptr() {
+    const ret = wasm.scratch_ptr();
+    return ret >>> 0;
 }
 export function __wbg___wbindgen_throw_4c88d8bf264fd984(arg0, arg1) {
     throw new Error(getStringFromWasm0(arg0, arg1));
@@ -250,4 +300,8 @@ let WASM_VECTOR_LEN = 0;
 let wasm;
 export function __wbg_set_wasm(val) {
     wasm = val;
+}
+
+export function __wbg_get_memory() {
+  return getUint8ArrayMemory0();
 }

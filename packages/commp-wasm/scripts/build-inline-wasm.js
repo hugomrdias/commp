@@ -93,7 +93,7 @@ console.log(`Created: ${join(outDir, 'commp_bg.wasm.js')}`)
 // Copy and modify the bg.js file - we need to add __wbg_set_wasm export
 let modifiedBgJs = bgJs
 
-// Add setter for wasm if not present
+// Add setter for wasm and memory view accessor if not present
 if (!modifiedBgJs.includes('__wbg_set_wasm')) {
   modifiedBgJs = `let wasm;
 export function __wbg_set_wasm(val) {
@@ -101,6 +101,13 @@ export function __wbg_set_wasm(val) {
 }
 
 ${modifiedBgJs.replace(/\bwasm\./g, 'wasm.')}`
+}
+if (!modifiedBgJs.includes('__wbg_get_memory')) {
+  modifiedBgJs = `${modifiedBgJs}
+export function __wbg_get_memory() {
+  return getUint8ArrayMemory0();
+}
+`
 }
 
 writeFileSync(join(outDir, 'commp_bg.js'), modifiedBgJs)
@@ -181,6 +188,7 @@ writeFileSync(
   join(outDir, 'commp_bg.d.ts'),
   `${readFileSync(join(pkgDir, 'commp.d.ts'), 'utf-8')}
 export function __wbg_set_wasm(val: WebAssembly.Exports): void;
+export function __wbg_get_memory(): Uint8Array;
 `
 )
 console.log(`Created: ${join(outDir, 'commp_bg.d.ts')}`)

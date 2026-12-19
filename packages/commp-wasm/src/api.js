@@ -4,8 +4,11 @@
  */
 
 import {
+  __wbg_get_memory as getWasmMemory,
   CommPHasher as WasmHasher,
-  root as wasmRoot,
+  root_scratch as wasmRootScratch,
+  scratch_capacity as wasmScratchCapacity,
+  scratch_ptr as wasmScratchPtr,
 } from './inline/commp_bg.js'
 import { decode as varintDecode } from './varint.js'
 
@@ -15,10 +18,20 @@ import { decode as varintDecode } from './varint.js'
  */
 
 /**
- * Largest slice passed to WASM per call. wasm-bindgen copies each input into
- * WASM memory, which never shrinks, so large inputs are fed in chunks.
+ * Cached pointer and capacity of the persistent WASM input scratch buffer.
+ * Lazily initialized on first write/root so importing never touches WASM
+ * (keeps CSP-blocked imports working until first use).
  */
-const CHUNK_SIZE = 1 << 20
+let scratchOffset = 0
+let scratchCap = 0
+
+function getScratch() {
+  if (scratchCap === 0) {
+    scratchOffset = wasmScratchPtr()
+    scratchCap = wasmScratchCapacity()
+  }
+  return { offset: scratchOffset, capacity: scratchCap }
+}
 
 /** Multihash code for fr32-sha2-256-trunc254-padded-binary-tree */
 export const code = 0x1011
@@ -65,18 +78,24 @@ class Hasher {
    * hasher is left unchanged
    */
   write(bytes) {
+    if (bytes.length === 0) {
+      return this
+    }
+    const { offset: ptr, capacity } = getScratch()
     // Rust checks each chunk; check the whole write first so a rejected write
     // never leaves earlier chunks applied
     if (
-      bytes.length > CHUNK_SIZE &&
+      bytes.length > capacity &&
       this.count() + BigInt(bytes.length) > MAX_PAYLOAD_SIZE
     ) {
       throw new RangeError(
         `Writing ${bytes.length} bytes exceeds max payload size of ${MAX_PAYLOAD_SIZE}`
       )
     }
-    for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
-      this.#inner.write(bytes.subarray(offset, offset + CHUNK_SIZE))
+    for (let offset = 0; offset < bytes.length; offset += capacity) {
+      const chunk = bytes.subarray(offset, offset + capacity)
+      getWasmMemory().set(chunk, ptr)
+      this.#inner.write_scratch(chunk.length)
     }
     return this
   }
@@ -193,13 +212,19 @@ export function digest(payload) {
  * @returns {Uint8Array}
  */
 export function root(payload) {
-  if (payload.length <= CHUNK_SIZE) {
-    return wasmRoot(payload)
+  const { offset: ptr, capacity } = getScratch()
+  if (payload.length <= capacity) {
+    if (payload.length > 0) {
+      getWasmMemory().set(payload, ptr)
+    }
+    return wasmRootScratch(payload.length)
   }
   const hasher = new WasmHasher()
   try {
-    for (let offset = 0; offset < payload.length; offset += CHUNK_SIZE) {
-      hasher.write(payload.subarray(offset, offset + CHUNK_SIZE))
+    for (let offset = 0; offset < payload.length; offset += capacity) {
+      const chunk = payload.subarray(offset, offset + capacity)
+      getWasmMemory().set(chunk, ptr)
+      hasher.write_scratch(chunk.length)
     }
     return hasher.root()
   } finally {

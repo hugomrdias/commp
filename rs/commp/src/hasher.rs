@@ -9,21 +9,58 @@ use crate::{
     OUT_BYTES_PER_QUAD,
 };
 use alloc::{string::String, vec::Vec};
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
 /// Payload bytes in a full batch
-#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
 const BATCH_BYTES: usize = BATCH_QUADS * IN_BYTES_PER_QUAD;
 
 /// Smallest run of full batches in one `write()` worth spreading over threads
 #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
 const PARALLEL_MIN_BATCHES: usize = 4;
 
-/// Most batches hashed in parallel at once (~4 MiB of payload), so the roots
-/// waiting to be folded in order take a fixed 8 KiB whatever the write size
+/// Most batches hashed in parallel at once (~16 MiB of payload), so the roots
+/// waiting to be folded in order take a fixed 32 KiB whatever the write size
 #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-const PARALLEL_GROUP: usize = 256;
+const PARALLEL_GROUP: usize = 1024;
 
+/// Error returned when a write would exceed [`MAX_PAYLOAD_SIZE`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxPayloadError {
+    pub attempted: usize,
+}
+
+impl MaxPayloadError {
+    /// Human-readable message matching `@web3-storage/data-segment`
+    pub fn message(&self) -> String {
+        max_payload_message(self.attempted)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl core::fmt::Display for MaxPayloadError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::error::Error for MaxPayloadError {}
+
+/// Decomposed CommP digest fields returned by [`CommPHasher::digest_parts`]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DigestParts {
+    /// Full multihash-encoded bytes: `[code, size, padding, height, root]`
+    pub bytes: Vec<u8>,
+    /// Zero-padding bytes added to reach the next power-of-two piece size
+    pub padding: u64,
+    /// Tree height (`log2(piece_size / 32)`)
+    pub height: u8,
+    /// 32-byte Merkle root
+    pub root: [u8; NODE_SIZE],
+}
+
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 extern "C" {
     /// JS `RangeError`, thrown when a write would exceed `MAX_PAYLOAD_SIZE`
@@ -85,7 +122,7 @@ fn as_messages(quads: &[[u8; OUT_BYTES_PER_QUAD]]) -> &[[u8; 64]] {
 }
 
 /// Streaming CommP hasher with O(log n) memory
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct CommPHasher {
     /// Buffer for accumulating partial quads
     buffer: [u8; IN_BYTES_PER_QUAD],
@@ -93,40 +130,47 @@ pub struct CommPHasher {
     offset: usize,
     /// Total bytes written
     bytes_written: u64,
-    /// FR32-padded quads waiting to be hashed as one batch. Allocated on the
-    /// first full quad, so small inputs and new hashers stay cheap.
+    /// FR32-padded quads waiting to be hashed as one batch. Allocated to
+    /// `BATCH_QUADS` on the first full quad, so small inputs and new hashers
+    /// stay cheap.
     batch: Vec<[u8; OUT_BYTES_PER_QUAD]>,
+    /// Number of valid quads currently in `batch`
+    batch_len: usize,
     /// Pending tree nodes; full batches enter at `BATCH_LEVEL`
     stack: Stack,
     /// Reusable buffer for hashing node pairs
     concat_buffer: [u8; 64],
 }
 
-#[wasm_bindgen]
 impl CommPHasher {
     /// Create a new hasher
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
+    fn new_inner() -> Self {
         CommPHasher {
             buffer: [0u8; IN_BYTES_PER_QUAD],
             offset: 0,
             bytes_written: 0,
             batch: Vec::new(),
+            batch_len: 0,
             stack: Stack::new(),
             concat_buffer: [0u8; 64],
+        }
+    }
+
+    /// Ensure the reusable batch buffer is allocated
+    #[inline]
+    fn ensure_batch(&mut self) {
+        if self.batch.is_empty() {
+            self.batch.resize(BATCH_QUADS, [0u8; OUT_BYTES_PER_QUAD]);
         }
     }
 
     /// FR32 pad a full quad into the batch, flushing it when full
     #[inline]
     fn push_quad(&mut self, quad: &[u8]) {
-        if self.batch.capacity() == 0 {
-            self.batch.reserve_exact(BATCH_QUADS);
-        }
-        let mut padded = [0u8; OUT_BYTES_PER_QUAD];
-        fr32_pad(quad, &mut padded);
-        self.batch.push(padded);
-        if self.batch.len() == BATCH_QUADS {
+        self.ensure_batch();
+        fr32_pad(quad, &mut self.batch[self.batch_len]);
+        self.batch_len += 1;
+        if self.batch_len == BATCH_QUADS {
             self.flush_batch();
         }
     }
@@ -136,7 +180,7 @@ impl CommPHasher {
         let root = batch_root(&self.batch);
         self.stack
             .push_at(root, BATCH_LEVEL, &mut self.concat_buffer);
-        self.batch.clear();
+        self.batch_len = 0;
     }
 
     /// Hash up to `PARALLEL_GROUP` full batches at the start of `input` on
@@ -145,7 +189,7 @@ impl CommPHasher {
     fn push_batches_parallel(&mut self, input: &[u8]) -> usize {
         use rayon::prelude::*;
 
-        debug_assert!(self.batch.is_empty());
+        debug_assert_eq!(self.batch_len, 0);
         let count = (input.len() / BATCH_BYTES).min(PARALLEL_GROUP);
         let mut roots = [[0u8; NODE_SIZE]; PARALLEL_GROUP];
         roots[..count]
@@ -170,14 +214,11 @@ impl CommPHasher {
         count * BATCH_BYTES
     }
 
-    /// Write bytes into the hasher
-    ///
-    /// Throws a `RangeError` (without changing the hasher) if the total would
-    /// exceed `MAX_PAYLOAD_SIZE`.
-    pub fn write(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+    /// Core write implementation shared by native and wasm32 entry points
+    fn write_inner(&mut self, bytes: &[u8]) -> Result<(), MaxPayloadError> {
         let len = bytes.len();
         if exceeds_max_payload(self.bytes_written, len) {
-            return Err(RangeError::new(&max_payload_message(len)).into());
+            return Err(MaxPayloadError { attempted: len });
         }
         if len == 0 {
             return Ok(());
@@ -208,8 +249,22 @@ impl CommPHasher {
         // Process full quads directly from input
         while read_pos + IN_BYTES_PER_QUAD <= len {
             #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-            if self.batch.is_empty() && len - read_pos >= PARALLEL_MIN_BATCHES * BATCH_BYTES {
+            if self.batch_len == 0 && len - read_pos >= PARALLEL_MIN_BATCHES * BATCH_BYTES {
                 read_pos += self.push_batches_parallel(&bytes[read_pos..]);
+                continue;
+            }
+            if self.batch_len == 0 && len - read_pos >= BATCH_BYTES {
+                self.ensure_batch();
+                for (quad, out) in bytes[read_pos..read_pos + BATCH_BYTES]
+                    .as_chunks::<IN_BYTES_PER_QUAD>()
+                    .0
+                    .iter()
+                    .zip(&mut self.batch)
+                {
+                    fr32_pad(quad, out);
+                }
+                self.flush_batch();
+                read_pos += BATCH_BYTES;
                 continue;
             }
             self.push_quad(&bytes[read_pos..read_pos + IN_BYTES_PER_QUAD]);
@@ -234,8 +289,11 @@ impl CommPHasher {
         // all-zero quad for empty input). The batch is never full at rest, so
         // everything fits in one batch.
         let mut nodes = [[0u8; NODE_SIZE]; BATCH_LEAVES];
-        let mut len = self.batch.len() * 2;
-        hash_many(as_messages(&self.batch), &mut nodes[..len]);
+        let mut len = self.batch_len * 2;
+        hash_many(
+            as_messages(&self.batch[..self.batch_len]),
+            &mut nodes[..len],
+        );
         if self.offset > 0 || self.bytes_written == 0 {
             let mut buffer = self.buffer;
             buffer[self.offset..].fill(0);
@@ -266,24 +324,50 @@ impl CommPHasher {
         stack.fold()
     }
 
+    fn reset_inner(&mut self) {
+        self.buffer.fill(0);
+        self.offset = 0;
+        self.bytes_written = 0;
+        self.batch_len = 0;
+        self.stack.count = 0;
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+impl CommPHasher {
+    /// Create a new hasher
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::new_inner()
+    }
+
+    /// Write bytes into the hasher
+    ///
+    /// Throws a `RangeError` (without changing the hasher) if the total would
+    /// exceed `MAX_PAYLOAD_SIZE`.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.write_inner(bytes)
+            .map_err(|e| RangeError::new(&e.message()).into())
+    }
+
+    /// Write `len` bytes from the shared WASM input scratch buffer
+    pub fn write_scratch(&mut self, len: usize) -> Result<(), JsValue> {
+        if len == 0 {
+            return Ok(());
+        }
+        self.write(crate::scratch::slice(len))
+    }
+
     /// Get the full multihash-encoded digest
     ///
     /// Returns: [code (varint 0x1011), size (varint), padding (varint), height (u8), root (32 bytes)]
-    ///
-    /// - `code`: 0x1011 = "fr32-sha256-trunc254-padded-binary-tree" multihash identifier
-    /// - `size`: total digest size (padding_len + 1 + 32)
-    /// - `padding`: bytes of zero-padding added to reach next power-of-two piece size  
-    /// - `height`: tree height (log2 of piece size / 32)
-    /// - `root`: 32-byte Merkle root
     pub fn digest(&self) -> Vec<u8> {
         let (height, root) = self.build();
         encode_digest(zero_padding(self.bytes_written), height, &root)
     }
 
     /// Get just the 32-byte CommP root hash
-    ///
-    /// Returns the raw Merkle root without multihash encoding.
-    /// Use `digest()` if you need the full multihash with metadata.
     pub fn root(&self) -> Vec<u8> {
         let (_, root) = self.build();
         root.to_vec()
@@ -302,11 +386,70 @@ impl CommPHasher {
 
     /// Reset the hasher for reuse
     pub fn reset(&mut self) {
-        self.buffer.fill(0);
-        self.offset = 0;
-        self.bytes_written = 0;
-        self.batch.clear();
-        self.stack.count = 0;
+        self.reset_inner();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CommPHasher {
+    /// Create a new hasher
+    pub fn new() -> Self {
+        Self::new_inner()
+    }
+
+    /// Write bytes into the hasher
+    ///
+    /// Returns `Err(MaxPayloadError)` (without changing the hasher) if the
+    /// total would exceed `MAX_PAYLOAD_SIZE`.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), MaxPayloadError> {
+        self.write_inner(bytes)
+    }
+
+    /// Get the full multihash-encoded digest
+    pub fn digest(&self) -> Vec<u8> {
+        let (height, root) = self.build();
+        encode_digest(zero_padding(self.bytes_written), height, &root)
+    }
+
+    /// Get the full multihash bytes together with decoded padding, height, and root
+    pub fn digest_parts(&self) -> DigestParts {
+        let (height, root) = self.build();
+        let padding = zero_padding(self.bytes_written);
+        let bytes = encode_digest(padding, height, &root);
+        DigestParts {
+            bytes,
+            padding,
+            height,
+            root,
+        }
+    }
+
+    /// Get just the 32-byte CommP root hash
+    pub fn root(&self) -> Vec<u8> {
+        let (_, root) = self.build();
+        root.to_vec()
+    }
+
+    /// Get the 32-byte CommP root hash as a fixed-size array
+    pub fn root_array(&self) -> [u8; NODE_SIZE] {
+        let (_, root) = self.build();
+        root
+    }
+
+    /// Get the tree height
+    pub fn height(&self) -> u8 {
+        let (height, _) = self.build();
+        height
+    }
+
+    /// Get bytes written count
+    pub fn count(&self) -> u64 {
+        self.bytes_written
+    }
+
+    /// Reset the hasher for reuse
+    pub fn reset(&mut self) {
+        self.reset_inner();
     }
 }
 
@@ -423,7 +566,7 @@ mod tests {
         // With `parallel`, one write of more than `PARALLEL_GROUP` batches is
         // hashed in several groups; compare with small writes, which never are
         let batch_bytes = BATCH_QUADS * IN_BYTES_PER_QUAD;
-        let data: Vec<u8> = (0..batch_bytes * (2 * 256 + 37) + 99)
+        let data: Vec<u8> = (0..batch_bytes * (1024 + 37) + 99)
             .map(|i| (i * 7 + i / 1021) as u8)
             .collect();
         let mut expected = CommPHasher::new();
