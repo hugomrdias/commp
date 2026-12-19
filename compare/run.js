@@ -189,7 +189,7 @@ const VARIANTS = [
   },
   {
     id: 'go',
-    desc: 'go-fil-commp-hashhash as released (sha256-simd + extrudinator)',
+    desc: 'go-fil-commp-hashhash master (post-v0.5.0 PR #41, extrudinator SIMD)',
     impl: 'go',
     bin: 'go',
     memory: true,
