@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       run-tests:
-        description: Run native Mocha tests on matching host targets
+        description: Run native tests on matching host targets (and Alpine for linux-x64-musl)
         type: boolean
         default: true
 
@@ -29,32 +29,42 @@ jobs:
         include:
           - runner: macos-latest
             rust-target: aarch64-apple-darwin
+            build-target: aarch64-apple-darwin
             triple: darwin-arm64
             test: true
           - runner: macos-15-intel
             rust-target: x86_64-apple-darwin
+            build-target: x86_64-apple-darwin
             triple: darwin-x64
             test: true
           - runner: ubuntu-latest
             rust-target: x86_64-unknown-linux-gnu
+            build-target: x86_64-unknown-linux-gnu.2.17
             triple: linux-x64-gnu
+            zigbuild: true
             test: true
           - runner: ubuntu-24.04-arm
             rust-target: aarch64-unknown-linux-gnu
+            build-target: aarch64-unknown-linux-gnu.2.17
             triple: linux-arm64-gnu
+            zigbuild: true
             test: true
           - runner: ubuntu-latest
             rust-target: x86_64-unknown-linux-musl
+            build-target: x86_64-unknown-linux-musl
             triple: linux-x64-musl
+            zigbuild: true
             musl: true
-            test: false
+            alpine-test: true
           - runner: ubuntu-latest
             rust-target: aarch64-unknown-linux-musl
+            build-target: aarch64-unknown-linux-musl
             triple: linux-arm64-musl
+            zigbuild: true
             musl: true
-            test: false
           - runner: windows-latest
             rust-target: x86_64-pc-windows-msvc
+            build-target: x86_64-pc-windows-msvc
             triple: win32-x64-msvc
             test: true
     steps:
@@ -69,11 +79,15 @@ jobs:
           cache: true
           require-lockfile: true
 
-      - name: Install zig and cargo-zigbuild
-        if: matrix.musl == true
+      - name: Set up Zig
+        if: matrix.zigbuild == true
+        uses: mlugg/setup-zig@v2
+
+      - name: Install cargo-zigbuild
+        if: matrix.zigbuild == true
         uses: taiki-e/install-action@v2
         with:
-          tool: zig,cargo-zigbuild
+          tool: cargo-zigbuild
 
       - name: Set up Rust toolchain and target
         working-directory: rs/commp-native
@@ -86,23 +100,43 @@ jobs:
           workspaces: rs/commp-native
           key: ${{ matrix.triple }}
 
-      - name: Build native addon (glibc / darwin / windows)
-        if: matrix.musl != true
-        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.rust-target }}
+      - name: Build native addon
+        if: matrix.zigbuild != true
+        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.build-target }}
 
-      - name: Build native addon (musl)
+      - name: Build native addon (zigbuild glibc)
+        if: matrix.zigbuild == true && matrix.musl != true
+        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.build-target }} --zigbuild
+
+      - name: Build native addon (zigbuild musl)
         if: matrix.musl == true
         env:
           RUSTFLAGS: -C target-feature=-crt-static
-        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.rust-target }} --zigbuild
+        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.build-target }} --zigbuild
 
       - name: Test native addon
         if: inputs.run-tests && matrix.test == true
+        env:
+          COMMP_REQUIRE_NATIVE: "1"
         run: |
           pnpm --filter @hugomrdias/commp-wasm build
           pnpm --filter @hugomrdias/commp-native exec tsc -p tsconfig.json
           pnpm --filter @hugomrdias/commp-native exec tsc -p tests
           pnpm --filter @hugomrdias/commp-native exec mocha "tests/*.test.js"
+
+      - name: Smoke test musl addon in Alpine
+        if: inputs.run-tests && matrix.alpine-test == true
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work node:24-alpine node --input-type=module -e '
+            import assert from "node:assert";
+            import * as Commp from "./packages/commp-native/src/index.js";
+            assert.strictEqual(Commp.isNative, true, "expected native musl addon on Alpine");
+            const data = new Uint8Array(1 << 20).fill(0x42);
+            const sync = Commp.digest(data);
+            const async_ = await Commp.digestAsync(data);
+            assert.deepStrictEqual(sync.bytes, async_.bytes);
+            console.log("Alpine musl OK:", Commp.backend());
+          '
 
       - name: Upload native binary
         if: inputs.upload-artifacts

@@ -24,23 +24,13 @@ jobs:
           config-file: .github/release-please-config.json
           manifest-file: .github/release-please-manifest.json
 
-  build-native:
+  npm:
     needs: release
     if: >-
-      needs.release.outputs.releases_created == 'true' &&
-      contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
-    uses: ./.github/workflows/build-native.yml
-    with:
-      upload-artifacts: true
-      run-tests: true
-
-  npm:
-    needs: [release, build-native]
-    if: >-
-      always() &&
-      needs.release.outputs.releases_created == 'true' &&
-      needs.build-native.result != 'failure' &&
-      needs.build-native.result != 'cancelled'
+      needs.release.outputs.releases_created == 'true' && (
+        contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-js') ||
+        contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-wasm')
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -53,8 +43,6 @@ jobs:
       - uses: pnpm/setup@v3
         with:
           require-lockfile: true
-      - run: rustup show
-        working-directory: rs/commp-native
       - run: pnpm build
       - run: pnpm check
       - name: Publish @hugomrdias/commp-js
@@ -63,14 +51,44 @@ jobs:
       - name: Publish @hugomrdias/commp-wasm
         if: contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-wasm')
         run: pnpm --filter ./packages/commp-wasm publish --access=public
+
+  build-native:
+    needs: release
+    if: >-
+      needs.release.outputs.releases_created == 'true' &&
+      contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
+    uses: ./.github/workflows/build-native.yml
+    with:
+      upload-artifacts: true
+      run-tests: true
+
+  npm-native:
+    needs: [release, build-native]
+    if: >-
+      needs.release.outputs.releases_created == 'true' &&
+      contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm trusted publishing (OIDC) with provenance
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@v3
+        with:
+          require-lockfile: true
+      - name: Build TypeScript declarations
+        run: |
+          pnpm --filter @hugomrdias/commp-wasm build
+          pnpm --filter @hugomrdias/commp-native exec tsc -p tsconfig.json
       - name: Download native prebuild artifacts
-        if: contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
         uses: actions/download-artifact@v8
         with:
           pattern: commp-native-*
           path: ${{ runner.temp }}/native-artifacts
       - name: Stage and publish @hugomrdias/commp-native platform packages
-        if: contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
         run: |
           node packages/commp-native/scripts/stage-platform-packages.js \
             --artifacts-dir "$RUNNER_TEMP/native-artifacts" \
@@ -81,5 +99,4 @@ jobs:
             pnpm --dir "$dir" publish --access=public --no-git-checks
           done
       - name: Publish @hugomrdias/commp-native
-        if: contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
         run: pnpm --filter ./packages/commp-native publish --access=public --no-git-checks

@@ -10,10 +10,12 @@
 
 import assert from 'node:assert'
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
 import * as Wasm from '@hugomrdias/commp-wasm'
 import * as Ref from '@web3-storage/data-segment/multihash'
 import { describe, it } from 'mocha'
+import { detectPlatformTriple } from '../src/binding.cjs'
 import * as Fallback from '../src/fallback.js'
 import * as Native from '../src/index.js'
 
@@ -113,9 +115,18 @@ const FRC0069_VECTORS = [
 describe('@hugomrdias/commp-native', function () {
   this.timeout(60_000)
 
-  it('loads the native addon on supported hosts', () => {
-    assert.strictEqual(Native.isNative, true)
-    assert.ok(Native.backend().includes('threads'), Native.backend())
+  it('loads the native addon when built (and always in CI)', () => {
+    const triple = detectPlatformTriple()
+    const hasLocalAddon =
+      triple !== null &&
+      existsSync(new URL(`../commp-native.${triple}.node`, import.meta.url))
+    if (hasLocalAddon || process.env.COMMP_REQUIRE_NATIVE === '1') {
+      assert.strictEqual(Native.isNative, true)
+      assert.ok(Native.backend().includes('threads'), Native.backend())
+    } else {
+      assert.strictEqual(Native.isNative, false)
+      assert.ok(Native.backend().includes('wasm'), Native.backend())
+    }
   })
 
   it('exports matching constants', () => {

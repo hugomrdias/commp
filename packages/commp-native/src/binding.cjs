@@ -62,6 +62,22 @@ function detectPlatformTriple() {
 }
 
 /**
+ * Log non-missing-module addon load failures when `COMMP_DEBUG=1` is set so
+ * `dlopen` issues (e.g. glibc mismatch) can be diagnosed without breaking
+ * silent WASM fallback.
+ *
+ * @param {string} target
+ * @param {unknown} err
+ */
+function reportLoadError(target, err) {
+  if (process.env.COMMP_DEBUG !== '1') return
+  const code =
+    err && typeof err === 'object' && 'code' in err ? err.code : undefined
+  if (code === 'MODULE_NOT_FOUND') return
+  console.warn(`@hugomrdias/commp-native: failed to load ${target}:`, err)
+}
+
+/**
  * Load a native binding using static CJS `require()` literals so `bun build --compile`
  * embeds the `.node` binary for the target platform into standalone executables.
  *
@@ -72,89 +88,97 @@ function requirePlatformBinding(triple) {
     case 'darwin-arm64':
       try {
         return require('../commp-native.darwin-arm64.node')
-      } catch {
-        // Not built locally; try installed optional platform package
+      } catch (err) {
+        reportLoadError('../commp-native.darwin-arm64.node', err)
       }
       try {
         return require('@hugomrdias/commp-native-darwin-arm64')
-      } catch {
+      } catch (err) {
+        reportLoadError('@hugomrdias/commp-native-darwin-arm64', err)
         return null
       }
     case 'darwin-x64':
       try {
         return require('../commp-native.darwin-x64.node')
-      } catch {
-        // Not built locally
+      } catch (err) {
+        reportLoadError('../commp-native.darwin-x64.node', err)
       }
       try {
         return require('@hugomrdias/commp-native-darwin-x64')
-      } catch {
+      } catch (err) {
+        reportLoadError('@hugomrdias/commp-native-darwin-x64', err)
         return null
       }
     case 'linux-x64-gnu':
       try {
         return require('../commp-native.linux-x64-gnu.node')
-      } catch {
-        // Not built locally
+      } catch (err) {
+        reportLoadError('../commp-native.linux-x64-gnu.node', err)
       }
       try {
         return require('@hugomrdias/commp-native-linux-x64-gnu')
-      } catch {
+      } catch (err) {
+        reportLoadError('@hugomrdias/commp-native-linux-x64-gnu', err)
         return null
       }
     case 'linux-arm64-gnu':
       try {
         return require('../commp-native.linux-arm64-gnu.node')
-      } catch {
-        // Not built locally
+      } catch (err) {
+        reportLoadError('../commp-native.linux-arm64-gnu.node', err)
       }
       try {
         return require('@hugomrdias/commp-native-linux-arm64-gnu')
-      } catch {
+      } catch (err) {
+        reportLoadError('@hugomrdias/commp-native-linux-arm64-gnu', err)
         return null
       }
     case 'linux-x64-musl':
       try {
         return require('../commp-native.linux-x64-musl.node')
-      } catch {
-        // Not built locally
+      } catch (err) {
+        reportLoadError('../commp-native.linux-x64-musl.node', err)
       }
       try {
         return require('@hugomrdias/commp-native-linux-x64-musl')
-      } catch {
+      } catch (err) {
+        reportLoadError('@hugomrdias/commp-native-linux-x64-musl', err)
         return null
       }
     case 'linux-arm64-musl':
       try {
         return require('../commp-native.linux-arm64-musl.node')
-      } catch {
-        // Not built locally
+      } catch (err) {
+        reportLoadError('../commp-native.linux-arm64-musl.node', err)
       }
       try {
         return require('@hugomrdias/commp-native-linux-arm64-musl')
-      } catch {
+      } catch (err) {
+        reportLoadError('@hugomrdias/commp-native-linux-arm64-musl', err)
         return null
       }
     case 'win32-x64-msvc':
       try {
         return require('../commp-native.win32-x64-msvc.node')
-      } catch {
-        // Not built locally
+      } catch (err) {
+        reportLoadError('../commp-native.win32-x64-msvc.node', err)
       }
       try {
         return require('@hugomrdias/commp-native-win32-x64-msvc')
-      } catch {
+      } catch (err) {
+        reportLoadError('@hugomrdias/commp-native-win32-x64-msvc', err)
         return null
       }
     case 'win32-arm64-msvc':
       try {
         return require('../commp-native.win32-arm64-msvc.node')
-      } catch {
-        // Not built locally
+      } catch (err) {
+        reportLoadError('../commp-native.win32-arm64-msvc.node', err)
       }
       try {
         return require('@hugomrdias/commp-native-win32-arm64-msvc')
-      } catch {
+      } catch (err) {
+        reportLoadError('@hugomrdias/commp-native-win32-arm64-msvc', err)
         return null
       }
     default:

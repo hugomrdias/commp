@@ -61,7 +61,7 @@
     "lint": "biome check ."
   },
   "dependencies": {
-    "@hugomrdias/commp-wasm": "workspace:*"
+    "@hugomrdias/commp-wasm": "workspace:^"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
