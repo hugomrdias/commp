@@ -29,6 +29,7 @@ function readFlag(flag) {
 
 const explicitTarget = readFlag('--target')
 const outDir = resolve(readFlag('--out-dir') ?? pkgDir)
+const useZigbuild = process.argv.includes('--zigbuild')
 
 let triple
 let libName
@@ -59,7 +60,7 @@ if (explicitTarget) {
         : 'libcommp_native.so'
 }
 
-const cargoArgs = ['build', '--release']
+const cargoArgs = [useZigbuild ? 'zigbuild' : 'build', '--release']
 if (rustTarget) {
   cargoArgs.push('--target', rustTarget)
 }

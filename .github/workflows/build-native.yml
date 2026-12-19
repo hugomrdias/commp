@@ -48,7 +48,7 @@ jobs:
             triple: linux-x64-musl
             musl: true
             test: false
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-latest
             rust-target: aarch64-unknown-linux-musl
             triple: linux-arm64-musl
             musl: true
@@ -69,11 +69,11 @@ jobs:
           cache: true
           require-lockfile: true
 
-      - name: Install musl toolchain
+      - name: Install zig and cargo-zigbuild
         if: matrix.musl == true
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: zig,cargo-zigbuild
 
       - name: Set up Rust toolchain and target
         working-directory: rs/commp-native
@@ -93,11 +93,8 @@ jobs:
       - name: Build native addon (musl)
         if: matrix.musl == true
         env:
-          CC: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           RUSTFLAGS: -C target-feature=-crt-static
-        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.rust-target }}
+        run: node packages/commp-native/scripts/build-native.js --target ${{ matrix.rust-target }} --zigbuild
 
       - name: Test native addon
         if: inputs.run-tests && matrix.test == true
