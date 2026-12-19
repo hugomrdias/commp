@@ -6,7 +6,7 @@
  * @module @hugomrdias/commp-native
  */
 
-import { loadNativeBinding } from './binding.js'
+import { loadNativeBinding } from './binding.cjs'
 import {
   code,
   HEIGHT_SIZE,
