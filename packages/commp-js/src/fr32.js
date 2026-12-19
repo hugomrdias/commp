@@ -40,23 +40,30 @@ export function fr32PadInto(source, offset, output) {
   output[31] &= 0b00111111
 
   // Second Fr: shift by 2 bits, combine with previous byte's top 6 bits
+  let prev = source[offset + 31]
   for (let i = 32; i < 64; i++) {
-    output[i] = (source[offset + i] << 2) | (source[offset + i - 1] >> 6)
+    const cur = source[offset + i]
+    output[i] = (cur << 2) | (prev >>> 6)
+    prev = cur
   }
   output[63] &= 0b00111111
 
   // Third Fr: shift by 4 bits
   for (let i = 64; i < 96; i++) {
-    output[i] = (source[offset + i] << 4) | (source[offset + i - 1] >> 4)
+    const cur = source[offset + i]
+    output[i] = (cur << 4) | (prev >>> 4)
+    prev = cur
   }
   output[95] &= 0b00111111
 
   // Fourth Fr: shift by 6 bits
   for (let i = 96; i < 127; i++) {
-    output[i] = (source[offset + i] << 6) | (source[offset + i - 1] >> 2)
+    const cur = source[offset + i]
+    output[i] = (cur << 6) | (prev >>> 2)
+    prev = cur
   }
   // Last byte: just the top 6 bits of byte 126
-  output[127] = source[offset + 126] >> 2
+  output[127] = prev >>> 2
 }
 
 /**

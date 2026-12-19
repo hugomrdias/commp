@@ -52,12 +52,16 @@ trait Vector: Copy {
     /// Store the state words of `LANES` hashes as big-endian nodes, the
     /// inverse of [`Vector::load_messages`]
     #[inline(always)]
-    unsafe fn store_nodes(s: [Self; 8], out: &mut [[u8; NODE_SIZE]]) {
+    unsafe fn store_nodes(s: [Self; 8], out: &mut [MaybeUninit<[u8; NODE_SIZE]>]) {
         let mut buf = [0u32; MAX_LANES];
         for (k, word) in s.iter().enumerate() {
             word.store(buf.as_mut_ptr());
             for (l, node) in out.iter_mut().enumerate() {
-                node[4 * k..4 * k + 4].copy_from_slice(&buf[l].to_be_bytes());
+                core::ptr::copy_nonoverlapping(
+                    buf[l].to_be_bytes().as_ptr(),
+                    (node.as_mut_ptr() as *mut u8).add(4 * k),
+                    4,
+                );
             }
         }
     }
@@ -74,19 +78,22 @@ trait Vector: Copy {
         g.xor(e.and(f.xor(g)))
     }
 
-    /// SHA-256 `Maj(a, b, c)`
+    /// SHA-256 `Maj(a, b, c)` — compute `(b & c)` and `(b | c)` first so `a`
+    /// is only needed at the end of the critical path
     #[inline(always)]
     unsafe fn maj(a: Self, b: Self, c: Self) -> Self {
-        a.and(b).or(c.and(a.or(b)))
+        b.and(c).or(a.and(b.or(c)))
     }
 }
 
 /// One SHA-256 round; callers rotate the variable names instead of
-/// moving the state
+/// moving the state. `h + kw` and `ch` start in parallel with `s1`.
 macro_rules! round {
     ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $kw:expr) => {
+        let h_kw = $h.add($kw);
+        let ch = V::ch($e, $f, $g);
         let s1 = V::xor3($e.rotr::<6, 26>(), $e.rotr::<11, 21>(), $e.rotr::<25, 7>());
-        let t1 = $h.add(s1).add(V::ch($e, $f, $g).add($kw));
+        let t1 = h_kw.add(ch).add(s1);
         let s0 = V::xor3($a.rotr::<2, 30>(), $a.rotr::<13, 19>(), $a.rotr::<22, 10>());
         $d = $d.add(t1);
         $h = t1.add(s0.add(V::maj($a, $b, $c)));
@@ -133,6 +140,22 @@ macro_rules! rounds8 {
     }};
 }
 
+/// Expand 8 message schedule words starting at ring offset `$base` (`0` or `8`)
+macro_rules! expand8 {
+    ($v:ty, $w:ident, $base:literal) => {{
+        let mut k = 0;
+        while k < 8 {
+            let j = $base + k;
+            let w15 = $w[(j + 1) & 15];
+            let w2 = $w[(j + 14) & 15];
+            let s0 = <$v>::xor3(w15.rotr::<7, 25>(), w15.rotr::<18, 14>(), w15.shr::<3>());
+            let s1 = <$v>::xor3(w2.rotr::<17, 15>(), w2.rotr::<19, 13>(), w2.shr::<10>());
+            $w[j] = $w[j].add(s0).add($w[(j + 9) & 15].add(s1));
+            k += 1;
+        }
+    }};
+}
+
 /// Runs `$body` with `$i` bound to each round group start `0, 8, .., 56`.
 /// If `V::UNROLL`, the groups are written out so that every index into the
 /// message schedule is a constant (LLVM does not unroll a loop this large,
@@ -162,24 +185,44 @@ unsafe fn add_state<V: Vector>(state: [V; 8], s: [V; 8]) -> [V; 8] {
     out
 }
 
-/// Compress the message block; `w` holds its 16 words and is used as the
-/// ring buffer for the message schedule
+/// Compress the message block from `IV`; `w` holds its 16 words and is used as
+/// the ring buffer for the message schedule. Re-splatting `IV` at the end
+/// avoids holding 8 extra vector registers live across all 64 rounds.
 #[inline(always)]
-unsafe fn compress_message<V: Vector>(state: [V; 8], w: &mut [V; 16]) -> [V; 8] {
-    let mut s = state;
-    round_groups!(V, |i| {
-        if i >= 16 {
-            for j in i..i + 8 {
-                let w15 = w[(j - 15) & 15];
-                let w2 = w[(j - 2) & 15];
-                let s0 = V::xor3(w15.rotr::<7, 25>(), w15.rotr::<18, 14>(), w15.shr::<3>());
-                let s1 = V::xor3(w2.rotr::<17, 15>(), w2.rotr::<19, 13>(), w2.shr::<10>());
-                w[j & 15] = w[j & 15].add(s0).add(w[(j - 7) & 15].add(s1));
+unsafe fn compress_message<V: Vector>(w: &mut [V; 16]) -> [V; 8] {
+    let mut s = [V::splat(0); 8];
+    for k in 0..8 {
+        s[k] = V::splat(IV[k]);
+    }
+    if V::UNROLL {
+        round_groups!(V, |i| {
+            if i >= 16 {
+                for j in i..i + 8 {
+                    let w15 = w[(j - 15) & 15];
+                    let w2 = w[(j - 2) & 15];
+                    let s0 = V::xor3(w15.rotr::<7, 25>(), w15.rotr::<18, 14>(), w15.shr::<3>());
+                    let s1 = V::xor3(w2.rotr::<17, 15>(), w2.rotr::<19, 13>(), w2.shr::<10>());
+                    w[j & 15] = w[j & 15].add(s0).add(w[(j - 7) & 15].add(s1));
+                }
             }
+            rounds8!(s, i, |j| w[j & 15].add(V::splat(K[j])));
+        });
+    } else {
+        // Split into 16-round chunks so every index into `w` is a constant
+        // (eliminates `(j - 15) & 15` arithmetic and the `if i >= 16` branch)
+        rounds8!(s, 0, |j| w[j].add(V::splat(K[j])));
+        rounds8!(s, 8, |j| w[j].add(V::splat(K[j])));
+        for i in (16..64).step_by(16) {
+            expand8!(V, w, 0);
+            rounds8!(s, i, |j| w[j - i].add(V::splat(K[j])));
+            expand8!(V, w, 8);
+            rounds8!(s, i + 8, |j| w[j - i].add(V::splat(K[j])));
         }
-        rounds8!(s, i, |j| w[j & 15].add(V::splat(K[j])));
-    });
-    add_state(state, s)
+    }
+    for k in 0..8 {
+        s[k] = s[k].add(V::splat(IV[k]));
+    }
+    s
 }
 
 /// Compress the constant padding block, whose schedule is precomputed
@@ -194,13 +237,9 @@ unsafe fn compress_padding<V: Vector>(state: [V; 8]) -> [V; 8] {
 
 /// Hash `V::LANES` independent 64-byte messages into truncated nodes
 #[inline(always)]
-unsafe fn hash_group<V: Vector>(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+unsafe fn hash_group<V: Vector>(msgs: &[[u8; 64]], out: &mut [MaybeUninit<[u8; NODE_SIZE]>]) {
     let mut w = V::load_messages(msgs);
-    let mut iv = [V::splat(0); 8];
-    for k in 0..8 {
-        iv[k] = V::splat(IV[k]);
-    }
-    let mid = compress_message(iv, &mut w);
+    let mid = compress_message(&mut w);
     let mut s = compress_padding(mid);
     // Truncate to 254 bits: the top two bits of the node's last byte, the
     // low byte of the big-endian word 7
@@ -210,7 +249,7 @@ unsafe fn hash_group<V: Vector>(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) 
 
 /// Hash many 64-byte messages into truncated nodes, `V::LANES` at a time
 #[inline(always)]
-unsafe fn hash_many<V: Vector>(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+unsafe fn hash_many<V: Vector>(msgs: &[[u8; 64]], out: &mut [MaybeUninit<[u8; NODE_SIZE]>]) {
     const { assert!(V::LANES <= MAX_LANES) };
     let lanes = V::LANES;
     let out = &mut out[..msgs.len()];
@@ -220,30 +259,26 @@ unsafe fn hash_many<V: Vector>(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
     // same loop, from these buffers: one call site, so the unrolled rounds
     // are inlined once. A lone message is cheaper scalar.
     // They stay uninitialised (and unread) otherwise, so that calls with
-    // whole groups only don't zero 1.5 KiB.
+    // whole groups only don't zero 1 KiB.
     let padded = rest > 1;
     let mut pad_msgs = MaybeUninit::<[[u8; 64]; MAX_LANES]>::uninit();
-    let mut pad_out = MaybeUninit::<[[u8; NODE_SIZE]; MAX_LANES]>::uninit();
+    let mut pad_out = [MaybeUninit::<[u8; NODE_SIZE]>::uninit(); MAX_LANES];
     if padded {
         pad_msgs.write([[0u8; 64]; MAX_LANES])[..rest].copy_from_slice(&msgs[groups * lanes..]);
-        pad_out.write([[0u8; NODE_SIZE]; MAX_LANES]);
     }
     for g in 0..groups + padded as usize {
         let (src, dst) = if g < groups {
             (&msgs[g * lanes..][..lanes], &mut out[g * lanes..][..lanes])
         } else {
-            // SAFETY: both were written above, as `padded` holds here
-            (
-                &pad_msgs.assume_init_ref()[..lanes],
-                &mut pad_out.assume_init_mut()[..lanes],
-            )
+            // SAFETY: `pad_msgs` was written above, and `hash_group` initializes `dst`
+            (&pad_msgs.assume_init_ref()[..lanes], &mut pad_out[..lanes])
         };
         hash_group::<V>(src, dst);
     }
     if padded {
-        out[groups * lanes..].copy_from_slice(&pad_out.assume_init_ref()[..rest]);
+        out[groups * lanes..].copy_from_slice(&pad_out[..rest]);
     } else if rest == 1 {
-        out[groups * lanes] = truncated_hash_64(&msgs[groups * lanes]);
+        out[groups * lanes].write(truncated_hash_64(&msgs[groups * lanes]));
     }
 }
 
@@ -318,25 +353,25 @@ mod sse2;
 /// NEON is part of every aarch64 target
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-pub unsafe fn hash_many_neon(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+pub unsafe fn hash_many_neon(msgs: &[[u8; 64]], out: &mut [MaybeUninit<[u8; NODE_SIZE]>]) {
     hash_many::<Pair<neon::Neon>>(msgs, out)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx2")]
-pub unsafe fn hash_many_avx512(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+pub unsafe fn hash_many_avx512(msgs: &[[u8; 64]], out: &mut [MaybeUninit<[u8; NODE_SIZE]>]) {
     hash_many::<avx512::Avx512>(msgs, out)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-pub unsafe fn hash_many_avx2(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+pub unsafe fn hash_many_avx2(msgs: &[[u8; 64]], out: &mut [MaybeUninit<[u8; NODE_SIZE]>]) {
     hash_many::<avx2::Avx2>(msgs, out)
 }
 
 /// SSE2 is part of every x86_64 target
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn hash_many_sse2(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+pub unsafe fn hash_many_sse2(msgs: &[[u8; 64]], out: &mut [MaybeUninit<[u8; NODE_SIZE]>]) {
     hash_many::<Pair<sse2::Sse2>>(msgs, out)
 }
 
@@ -348,7 +383,7 @@ mod tests {
     /// remainder
     #[test]
     fn test_lanes_match_sha2() {
-        let msgs: Vec<[u8; 64]> = (0..37u32)
+        let msgs: Vec<[u8; 64]> = (0..69u32)
             .map(|i| {
                 core::array::from_fn(|b| (i as u8).wrapping_mul(31) ^ (b as u8).wrapping_mul(7))
             })
@@ -356,7 +391,10 @@ mod tests {
         let expected: Vec<[u8; NODE_SIZE]> = msgs.iter().map(truncated_hash_64).collect();
 
         #[allow(clippy::type_complexity)]
-        let mut backends: Vec<(&str, unsafe fn(&[[u8; 64]], &mut [[u8; NODE_SIZE]]))> = Vec::new();
+        let mut backends: Vec<(
+            &str,
+            unsafe fn(&[[u8; 64]], &mut [MaybeUninit<[u8; NODE_SIZE]>]),
+        )> = Vec::new();
         #[cfg(target_arch = "aarch64")]
         backends.push(("neon", hash_many_neon));
         #[cfg(target_arch = "x86_64")]
@@ -371,9 +409,13 @@ mod tests {
         }
         for (name, hash) in backends {
             for n in 0..msgs.len() {
-                let mut out = vec![[0u8; NODE_SIZE]; n];
+                let mut out = vec![MaybeUninit::<[u8; NODE_SIZE]>::uninit(); n];
                 unsafe { hash(&msgs[..n], &mut out) };
-                assert_eq!(out, expected[..n], "{name}, {n} messages");
+                let actual: Vec<[u8; NODE_SIZE]> = out
+                    .into_iter()
+                    .map(|x| unsafe { x.assume_init() })
+                    .collect();
+                assert_eq!(actual, expected[..n], "{name}, {n} messages");
             }
         }
     }

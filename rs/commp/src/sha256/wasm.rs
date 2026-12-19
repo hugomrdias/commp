@@ -77,14 +77,15 @@ fn transpose(r0: v128, r1: v128, r2: v128, r3: v128) -> [v128; 4] {
 }
 
 /// One SHA-256 round; callers rotate the variable names instead of
-/// moving the state
+/// moving the state. `h + kw` and `ch` start in parallel with `s1`.
 macro_rules! round {
     ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $kw:expr) => {
-        let s1 = $e.rotr(6).xor($e.rotr(11)).xor($e.rotr(25));
+        let h_kw = $h.add($kw);
         let ch = $g.xor($e.and($f.xor($g)));
-        let t1 = $h.add(s1).add(ch.add($kw));
+        let s1 = $e.rotr(6).xor($e.rotr(11)).xor($e.rotr(25));
+        let t1 = h_kw.add(ch).add(s1);
         let s0 = $a.rotr(2).xor($a.rotr(13)).xor($a.rotr(22));
-        let maj = $a.and($b).or($c.and($a.or($b)));
+        let maj = $b.and($c).or($a.and($b.or($c)));
         $d = $d.add(t1);
         $h = t1.add(s0.add(maj));
     };
@@ -144,29 +145,31 @@ fn load_group4(msgs: &[[u8; 64]], g: usize) -> [v128; 4] {
 }
 
 #[inline(always)]
-fn store_group4(s: [v128; 8], out: &mut [[u8; NODE_SIZE]]) {
+fn store_group4(s: [v128; 8], out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>]) {
     let lo = transpose(s[0], s[1], s[2], s[3]);
     let hi = transpose(s[4], s[5], s[6], s[7]);
     for m in 0..4 {
-        let node = &mut out[m];
+        let ptr = out[m].as_mut_ptr() as *mut u8;
         unsafe {
-            v128_store(node.as_mut_ptr() as *mut v128, bswap(lo[m]));
-            v128_store(node.as_mut_ptr().add(16) as *mut v128, bswap(hi[m]));
+            v128_store(ptr as *mut v128, bswap(lo[m]));
+            v128_store(ptr.add(16) as *mut v128, bswap(hi[m]));
         }
     }
 }
 
 /// Hash 8 independent 64-byte messages into truncated nodes
 #[inline(always)]
-fn hash8(msgs: &[[u8; 64]; 8], out: &mut [[u8; NODE_SIZE]; 8]) {
-    let mut w = [Pair::splat(0); 16];
+fn hash8(msgs: &[[u8; 64]; 8], out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>; 8]) {
+    let mut w = [core::mem::MaybeUninit::<Pair>::uninit(); 16];
     for g in 0..4 {
         let a = load_group4(&msgs[..4], g);
         let b = load_group4(&msgs[4..], g);
         for k in 0..4 {
-            w[4 * g + k] = Pair(a[k], b[k]);
+            w[4 * g + k].write(Pair(a[k], b[k]));
         }
     }
+    // SAFETY: all 16 elements of `w` were initialized above
+    let mut w: [Pair; 16] = unsafe { core::mem::transmute(w) };
 
     let mid = compress_block(IV.map(Pair::splat), Some(&mut w));
     let mut s = compress_block(mid, None);
@@ -180,14 +183,15 @@ fn hash8(msgs: &[[u8; 64]; 8], out: &mut [[u8; NODE_SIZE]; 8]) {
 #[inline(never)]
 pub(super) fn hash_one(msg: &[u8; 64], out: &mut [u8; NODE_SIZE]) {
     let mut group: [[u8; 64]; 8] = unsafe { core::mem::zeroed() };
-    let mut nodes: [[u8; NODE_SIZE]; 8] = unsafe { core::mem::zeroed() };
+    let mut nodes = [core::mem::MaybeUninit::<[u8; NODE_SIZE]>::uninit(); 8];
     group[0] = *msg;
     hash_many(&group, &mut nodes);
-    *out = nodes[0];
+    // SAFETY: `hash_many` initialized all 8 entries of `nodes`
+    *out = unsafe { nodes[0].assume_init() };
 }
 
 /// Hash many 64-byte messages into truncated nodes, 8 at a time
-pub fn hash_many(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
+pub fn hash_many(msgs: &[[u8; 64]], out: &mut [core::mem::MaybeUninit<[u8; NODE_SIZE]>]) {
     let (msg_groups, msg_rest) = msgs.as_chunks::<8>();
     let (out_groups, out_rest) = out[..msgs.len()].as_chunks_mut::<8>();
     for (m, o) in msg_groups.iter().zip(out_groups) {
@@ -195,7 +199,7 @@ pub fn hash_many(msgs: &[[u8; 64]], out: &mut [[u8; NODE_SIZE]]) {
     }
     if !msg_rest.is_empty() {
         let mut group: [[u8; 64]; 8] = unsafe { core::mem::zeroed() };
-        let mut nodes: [[u8; NODE_SIZE]; 8] = unsafe { core::mem::zeroed() };
+        let mut nodes = [core::mem::MaybeUninit::<[u8; NODE_SIZE]>::uninit(); 8];
         group[..msg_rest.len()].copy_from_slice(msg_rest);
         hash_many(&group, &mut nodes);
         out_rest.copy_from_slice(&nodes[..out_rest.len()]);

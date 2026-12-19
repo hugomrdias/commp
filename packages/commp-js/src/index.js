@@ -22,6 +22,7 @@ import {
   ROOT_SIZE,
 } from './constants.js'
 import { readQuad, toPadding } from './fr32.js'
+import { truncatedHashInto } from './hash.js'
 import { Stack } from './tree.js'
 import {
   encodeTo as varintEncodeTo,
@@ -42,7 +43,8 @@ import {
 const LEAVES = new Uint8Array(2 * NODE_SIZE)
 
 /**
- * Hash a quad into 2 leaves and push them onto the stack
+ * Hash a quad into 2 leaves, combine them directly into `stack.carry`, and
+ * push the parent node at level 1 (no subarray allocations or CONCAT_BUFFER copy)
  *
  * @param {Uint8Array} source
  * @param {number} offset
@@ -50,8 +52,8 @@ const LEAVES = new Uint8Array(2 * NODE_SIZE)
  */
 function pushQuad(source, offset, stack) {
   readQuad(source, offset, LEAVES, 0)
-  stack.push(LEAVES.subarray(0, NODE_SIZE))
-  stack.push(LEAVES.subarray(NODE_SIZE))
+  truncatedHashInto(LEAVES, 0, stack.carry, 0)
+  stack.pushFromCarry(1)
 }
 
 export { MULTIHASH_CODE as code }
