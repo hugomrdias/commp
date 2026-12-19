@@ -24,9 +24,23 @@ jobs:
           config-file: .github/release-please-config.json
           manifest-file: .github/release-please-manifest.json
 
-  npm:
+  build-native:
     needs: release
-    if: needs.release.outputs.releases_created == 'true'
+    if: >-
+      needs.release.outputs.releases_created == 'true' &&
+      contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
+    uses: ./.github/workflows/build-native.yml
+    with:
+      upload-artifacts: true
+      run-tests: true
+
+  npm:
+    needs: [release, build-native]
+    if: >-
+      always() &&
+      needs.release.outputs.releases_created == 'true' &&
+      needs.build-native.result != 'failure' &&
+      needs.build-native.result != 'cancelled'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,6 +53,8 @@ jobs:
       - uses: pnpm/setup@v3
         with:
           require-lockfile: true
+      - run: rustup show
+        working-directory: rs/commp-native
       - run: pnpm build
       - run: pnpm check
       - name: Publish @hugomrdias/commp-js
@@ -47,3 +63,23 @@ jobs:
       - name: Publish @hugomrdias/commp-wasm
         if: contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-wasm')
         run: pnpm --filter ./packages/commp-wasm publish --access=public
+      - name: Download native prebuild artifacts
+        if: contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
+        uses: actions/download-artifact@v8
+        with:
+          pattern: commp-native-*
+          path: ${{ runner.temp }}/native-artifacts
+      - name: Stage and publish @hugomrdias/commp-native platform packages
+        if: contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
+        run: |
+          node packages/commp-native/scripts/stage-platform-packages.js \
+            --artifacts-dir "$RUNNER_TEMP/native-artifacts" \
+            --out-dir "$RUNNER_TEMP/native-packages" \
+            --require-all \
+            --inject-optional-deps
+          for dir in "$RUNNER_TEMP/native-packages"/*; do
+            pnpm --dir "$dir" publish --access=public --no-git-checks
+          done
+      - name: Publish @hugomrdias/commp-native
+        if: contains(fromJson(needs.release.outputs.paths_released), 'packages/commp-native')
+        run: pnpm --filter ./packages/commp-native publish --access=public --no-git-checks

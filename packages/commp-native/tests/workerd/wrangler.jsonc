@@ -1,0 +1,5 @@
+// Worker config for @hugomrdias/commp-native workerd tests
+{
+  "name": "commp-native-tests",
+  "compatibility_date": "2026-08-15"
+}
