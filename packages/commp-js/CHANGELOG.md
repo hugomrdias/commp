@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/hugomrdias/commp/compare/commp-js-v0.1.3...commp-js-v0.1.4) (2026-12-20)
+
+
+### Performance Improvements
+
+* optimize Rust SIMD pipeline, WASM scratch path, and pure JS hashing ([7dfd70f](https://github.com/hugomrdias/commp/commit/7dfd70f3aa5dab68185bf491eb0dea15dca44b7c))
+
 ## [0.1.3](https://github.com/hugomrdias/commp/compare/commp-js-v0.1.2...commp-js-v0.1.3) (2026-11-19)
 
 
