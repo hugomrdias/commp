@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.7](https://github.com/hugomrdias/commp/compare/commp-wasm-v0.1.6...commp-wasm-v0.1.7) (2026-12-20)
+
+
+### Performance Improvements
+
+* **commp-wasm:** align scratch buffer capacity to 72 batches (9 macro-batches) ([4b10f37](https://github.com/hugomrdias/commp/commit/4b10f37737ad43065c5bd01e36b1c004b395573c))
+* optimize Rust SIMD pipeline, WASM scratch path, and pure JS hashing ([7dfd70f](https://github.com/hugomrdias/commp/commit/7dfd70f3aa5dab68185bf491eb0dea15dca44b7c))
+
 ## [0.1.6](https://github.com/hugomrdias/commp/compare/commp-wasm-v0.1.5...commp-wasm-v0.1.6) (2026-12-19)
 
 
