@@ -1,11 +1,11 @@
 module github.com/hugomrdias/commp/compare/go
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/filecoin-project/go-fil-commp-hashhash v0.5.1-0.20261217130608-62482743c545
-	github.com/klauspost/cpuid/v2 v2.2.4
-	golang.org/x/sys v0.47.0
+	github.com/klauspost/cpuid/v2 v2.4.2
+	golang.org/x/sys v0.51.0
 )
 
 require (

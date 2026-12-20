@@ -127,7 +127,7 @@ jobs:
       - name: Smoke test musl addon in Alpine
         if: inputs.run-tests && matrix.alpine-test == true
         run: |
-          docker run --rm -v "$PWD:/work" -w /work node:24-alpine node --input-type=module -e '
+          docker run --rm -v "$PWD:/work" -w /work node:26-alpine node --input-type=module -e '
             import assert from "node:assert";
             import * as Commp from "./packages/commp-native/src/index.js";
             assert.strictEqual(Commp.isNative, true, "expected native musl addon on Alpine");
