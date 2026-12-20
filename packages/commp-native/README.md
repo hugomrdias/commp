@@ -40,6 +40,8 @@ const piece = await hasher.digestAsync()
 hasher.free()
 ```
 
+For maximum multi-core throughput when streaming, prefer larger write chunks (e.g. 16 MiB) so `rayon` macro-batching saturates all available CPU cores.
+
 ## Fallback Behavior
 
 - **Browsers / Cloudflare Workers / Edge**: `exports` resolves directly to the `@hugomrdias/commp-wasm` fallback with zero Node built-ins (also importable via `@hugomrdias/commp-native/wasm`).
