@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/hugomrdias/commp/compare/commp-native-v0.2.0...commp-native-v0.2.1) (2026-12-20)
+
+
+### Performance Improvements
+
+* **commp-native:** include Rust SIMD pipeline and parallel macro-batching optimizations ([#62](https://github.com/hugomrdias/commp/issues/62)) ([e888486](https://github.com/hugomrdias/commp/commit/e888486a2a4339a843fdc0b0530547fc1a163b79))
+
 ## [0.2.0](https://github.com/hugomrdias/commp/compare/commp-native-v0.1.0...commp-native-v0.2.0) (2026-12-19)
 
 
