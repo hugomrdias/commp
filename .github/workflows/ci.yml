@@ -15,7 +15,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Keep in sync with the local toolchain used to build the committed inline WASM
-  WASM_PACK_VERSION: 0.15.1
+  WASM_PACK_VERSION: 0.15.2
   BINARYEN_VERSION: "114"
 
 jobs:

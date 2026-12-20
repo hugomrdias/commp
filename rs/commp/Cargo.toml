@@ -18,7 +18,7 @@ rayon = { version = "1.10", optional = true }
 # talc is smaller than std's dlmalloc; realloc-in-place is unused and costs size.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "0.2", default-features = false }
-talc = { version = "5.1.1", features = ["disable-realloc-in-place"] }
+talc = { version = "5.2.0", features = ["disable-realloc-in-place"] }
 
 [features]
 # Native only: a `write()` of at least 64 KiB hashes its full batches on
