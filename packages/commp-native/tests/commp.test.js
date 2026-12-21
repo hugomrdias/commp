@@ -536,6 +536,17 @@ describe('@hugomrdias/commp-native', function () {
             TypeError
           )
         })
+
+        it('rejects non-Uint8Array stream chunks with TypeError and cleans up in-flight writes', async () => {
+          const validChunk = randomBytes(4 << 20, 15)
+          async function* mixedChunks() {
+            await Promise.resolve()
+            yield validChunk
+            yield/** @type {Uint8Array} */ (/** @type {unknown} */ ('bad'))
+          }
+
+          await assert.rejects(() => mod.calculate(mixedChunks()), TypeError)
+        })
       })
     }
   })
@@ -687,6 +698,23 @@ describe('@hugomrdias/commp-native', function () {
             () => result,
             (err) => err === upstreamErr
           )
+        })
+
+        it('rejects non-Uint8Array chunks with TypeError without passing them through', async () => {
+          const { transform, result } = mod.transformStream()
+          const writer = transform.writable.getWriter()
+          const reader = transform.readable.getReader()
+          const readPromise = reader.read()
+
+          await assert.rejects(
+            () =>
+              writer.write(
+                /** @type {Uint8Array} */ (/** @type {unknown} */ ('bad'))
+              ),
+            TypeError
+          )
+          await assert.rejects(() => readPromise, TypeError)
+          await assert.rejects(() => result, TypeError)
         })
 
         it('does not trigger unhandledRejection when result is ignored on cancel', async () => {

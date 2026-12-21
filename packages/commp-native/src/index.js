@@ -285,6 +285,12 @@ export async function rootAsync(payload) {
  * async sources with `hasher.writeAsync`, and awaits any in-flight native task
  * before freeing the hasher on error or abort.
  *
+ * Because the next chunk is requested while the previous chunk is still being
+ * hashed on the native worker pool, async sources must not mutate or reuse a
+ * yielded `Uint8Array` after the next chunk is requested (use
+ * `transformStream()` or await `hasher.writeAsync(chunk)` directly for
+ * buffer-reusing producers).
+ *
  * @param {CommPInput} input
  * @param {CalculateOptions} [options]
  * @returns {Promise<PieceDigest>}

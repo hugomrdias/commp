@@ -266,7 +266,7 @@ Creates a streaming hasher for processing data in chunks.
 
 ### Additional `@hugomrdias/commp-native` APIs
 
-- `calculate(input: Uint8Array | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>, options?: { signal?: AbortSignal }): Promise<PieceDigest>` - Non-blocking CommP helper that uses `digestAsync` for `Uint8Array`, overlaps reading chunks from async sources with `hasher.writeAsync`, and awaits any in-flight native task before freeing the hasher on error or abort
+- `calculate(input: Uint8Array | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>, options?: { signal?: AbortSignal }): Promise<PieceDigest>` - Non-blocking CommP helper that uses `digestAsync` for `Uint8Array`, overlaps reading chunks from async sources with `hasher.writeAsync` (yielded chunks must not be mutated after the next chunk is requested), and awaits any in-flight native task before freeing the hasher on error or abort
 - `transformStream(): { transform: TransformStream<Uint8Array, Uint8Array>, result: Promise<PieceDigest> }` - Pass-through `TransformStream` that overlaps downstream I/O with native SHA-2 while awaiting each chunk write before returning from `transform`, resolving `result` on flush and cleaning up on cancel/abort
 - `digestAsync(data: Uint8Array): Promise<PieceDigest>` - Non-blocking one-shot digest on the worker pool (uses `rayon` internally)
 - `rootAsync(data: Uint8Array): Promise<Uint8Array>` - Non-blocking one-shot 32-byte root

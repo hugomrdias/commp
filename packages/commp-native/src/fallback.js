@@ -195,7 +195,11 @@ export function rootAsync(payload) {
 
 /**
  * Compute CommP digest from a `Uint8Array`, `ReadableStream<Uint8Array>`, or
- * `AsyncIterable<Uint8Array>` (WASM fallback)
+ * `AsyncIterable<Uint8Array>` (WASM fallback).
+ *
+ * For parity with the native backend (which overlaps reading the next chunk
+ * with in-place worker-pool hashing), async sources must not mutate or reuse a
+ * yielded `Uint8Array` after the next chunk is requested.
  *
  * @param {CommPInput} input
  * @param {CalculateOptions} [options]

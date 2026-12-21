@@ -125,6 +125,12 @@ describe('workerd', () => {
     await expect(Commp.calculate(failing())).rejects.toThrow(
       'workerd-source-error'
     )
+
+    async function* badChunks() {
+      await Promise.resolve()
+      yield/** @type {Uint8Array} */ (/** @type {unknown} */ ('not-bytes'))
+    }
+    await expect(Commp.calculate(badChunks())).rejects.toThrow(TypeError)
   })
 
   it('transformStream() hashes passthrough, handles buffer reuse, cancel, and abort', async () => {

@@ -95,11 +95,29 @@ function isAsyncIterable(input) {
 }
 
 /**
+ * Validate that a stream chunk is a `Uint8Array`
+ *
+ * @param {unknown} chunk
+ * @returns {Uint8Array}
+ */
+function assertUint8Array(chunk) {
+  if (!(chunk instanceof Uint8Array)) {
+    throw new TypeError('Expected Uint8Array chunk')
+  }
+  return chunk
+}
+
+/**
  * Compute CommP digest from a `Uint8Array`, `ReadableStream<Uint8Array>`, or
  * `AsyncIterable<Uint8Array>`.
  *
  * Overlaps reading the next chunk from async sources with `hasher.writeAsync`
  * and always awaits any in-flight native task before freeing the hasher.
+ * Because the next chunk is requested while the previous chunk may still be
+ * read in place on the native worker pool, async sources must not mutate or
+ * reuse a yielded `Uint8Array` after the next chunk is requested (for
+ * buffer-reusing producers, use `transformStream()` or await
+ * `hasher.writeAsync(chunk)` directly).
  *
  * @param {() => StreamingHasher} create
  * @param {(payload: Uint8Array) => Promise<PieceDigest>} digestAsync
@@ -171,7 +189,7 @@ export async function calculateWith(create, digestAsync, input, options) {
         break
       }
 
-      const chunk = chunkResult.value
+      const chunk = assertUint8Array(chunkResult.value)
       signal?.throwIfAborted()
 
       if (pendingOp !== undefined) {
@@ -323,12 +341,13 @@ export function transformStreamWith(create) {
       }
       /** @type {Promise<unknown> | undefined} */
       let write
-      if (chunk.byteLength > 0) {
-        write = suppressUnhandled(hasher.writeAsync(chunk))
-        inFlight = write
-      }
       try {
-        controller.enqueue(chunk)
+        const bytes = assertUint8Array(chunk)
+        if (bytes.byteLength > 0) {
+          write = suppressUnhandled(hasher.writeAsync(bytes))
+          inFlight = write
+        }
+        controller.enqueue(bytes)
         if (write !== undefined) {
           await write
         }

@@ -55,6 +55,8 @@ const piece = await hasher.digestAsync()
 
 For maximum multi-core throughput when streaming, prefer larger write chunks (e.g. 16 MiB) so `rayon` macro-batching saturates all available CPU cores.
 
+When using `calculate()` with an async source (`ReadableStream` or `AsyncIterable`), yielded `Uint8Array` chunks must not be mutated or reused after the next chunk is requested, because reading the next chunk overlaps with in-place native hashing. For buffer-reusing producers, use `transformStream()` or await `hasher.writeAsync(chunk)` directly.
+
 ## Fallback Behavior
 
 - **Browsers / Cloudflare Workers / Edge**: `exports` resolves directly to the `@hugomrdias/commp-wasm` fallback with zero Node built-ins (also importable via `@hugomrdias/commp-native/wasm`).
