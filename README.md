@@ -241,15 +241,16 @@ Use when you only need the hash itself, e.g., for comparisons or storage.
 
 Returns a `PieceDigest` object with:
 
-| Field     | Type         | Description                                   |
-| --------- | ------------ | --------------------------------------------- |
-| `code`    | `number`     | `0x1011` - multihash identifier               |
-| `name`    | `string`     | `"fr32-sha2-256-trunc254-padded-binary-tree"` |
-| `bytes`   | `Uint8Array` | Full multihash-encoded digest                 |
-| `digest`  | `Uint8Array` | Digest payload (padding + height + root)      |
-| `root`    | `Uint8Array` | 32-byte Merkle root                           |
-| `height`  | `number`     | Tree height (log₂ of piece size ÷ 32)         |
-| `padding` | `number`     | Zero-padding bytes added                      |
+| Field     | Type         | Description                                                  |
+| --------- | ------------ | ------------------------------------------------------------ |
+| `code`    | `number`     | `0x1011` - multihash identifier                              |
+| `name`    | `string`     | `"fr32-sha2-256-trunc254-padded-binary-tree"`                |
+| `size`    | `number`     | Byte length of `digest` (`multiformats` `MultihashDigest`)   |
+| `bytes`   | `Uint8Array` | Full multihash-encoded digest                                |
+| `digest`  | `Uint8Array` | Digest payload (padding + height + root)                     |
+| `root`    | `Uint8Array` | 32-byte Merkle root                                          |
+| `height`  | `number`     | Tree height (log₂ of piece size ÷ 32)                        |
+| `padding` | `number`     | Zero-padding bytes added                                     |
 
 ### `create(): Hasher`
 
@@ -265,11 +266,14 @@ Creates a streaming hasher for processing data in chunks.
 
 ### Additional `@hugomrdias/commp-native` APIs
 
+- `calculate(input: Uint8Array | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>, options?: { signal?: AbortSignal }): Promise<PieceDigest>` - Non-blocking CommP helper that uses `digestAsync` for `Uint8Array`, overlaps reading chunks from async sources with `hasher.writeAsync`, and awaits any in-flight native task before freeing the hasher on error or abort
+- `transformStream(): { transform: TransformStream<Uint8Array, Uint8Array>, result: Promise<PieceDigest> }` - Pass-through `TransformStream` that overlaps downstream I/O with native SHA-2 while awaiting each chunk write before returning from `transform`, resolving `result` on flush and cleaning up on cancel/abort
 - `digestAsync(data: Uint8Array): Promise<PieceDigest>` - Non-blocking one-shot digest on the worker pool (uses `rayon` internally)
 - `rootAsync(data: Uint8Array): Promise<Uint8Array>` - Non-blocking one-shot 32-byte root
 - `hasher.writeAsync(data: Uint8Array): Promise<this>` - Non-blocking streaming write
 - `hasher.digestAsync(): Promise<PieceDigest>` - Non-blocking streaming digest
 - `hasher.root(): Uint8Array` / `hasher.rootAsync(): Promise<Uint8Array>` - Streaming 32-byte root (sync or async)
+- `hasher.free()` / `hasher.dispose()` / `hasher[Symbol.dispose]()` - Idempotent resource cleanup (supports `using`)
 - `isNative: boolean` - `true` when the native N-API addon is active, `false` on WASM fallback
 - `backend(): string` - Active backend description (e.g. `"ARMv8 SHA2, 4 messages interleaved, 10 threads"` or `"wasm simd128 (fallback)"`)
 

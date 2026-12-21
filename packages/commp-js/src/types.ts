@@ -25,7 +25,9 @@ export interface PieceDigest {
   code: 0x1011
   /** Multihash name */
   name: 'fr32-sha2-256-trunc254-padded-binary-tree'
-  /** Raw digest bytes (height + root) */
+  /** Byte length of `digest` (satisfies `multiformats` `MultihashDigest`) */
+  size: number
+  /** Raw digest bytes (padding + height + root) */
   digest: Uint8Array
   /** Full multihash bytes (code + size + digest) */
   bytes: Uint8Array

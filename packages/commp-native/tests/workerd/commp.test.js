@@ -63,4 +63,108 @@ describe('workerd', () => {
     const data = payload(127)
     expect(await rootAsync(data)).toEqual(reference(data).digest.subarray(-32))
   })
+
+  it('makes free()/dispose() idempotent and supports Symbol.dispose', () => {
+    const hasher = Commp.create()
+    hasher.write(payload(127))
+    hasher.free()
+    hasher.free()
+    hasher.dispose()
+    hasher[Symbol.dispose]()
+    expect(() => hasher.digest()).toThrow(/disposed/)
+  })
+
+  it('calculate() handles Uint8Array, ReadableStream, and AsyncIterable', async () => {
+    const data = payload(20_000)
+    const expected = reference(data)
+
+    expect((await Commp.calculate(data)).bytes).toEqual(expected.bytes)
+
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(data.subarray(0, 7000))
+        controller.enqueue(data.subarray(7000))
+        controller.close()
+      },
+    })
+    expect((await Commp.calculate(stream)).bytes).toEqual(expected.bytes)
+
+    async function* iter() {
+      await Promise.resolve()
+      yield data.subarray(0, 5000)
+      yield data.subarray(5000, 13_000)
+      yield data.subarray(13_000)
+    }
+    expect((await Commp.calculate(iter())).bytes).toEqual(expected.bytes)
+  })
+
+  it('calculate() handles abort and source errors cleanly', async () => {
+    const ac = new AbortController()
+    const reason = new Error('workerd-abort')
+    let pulls = 0
+    const stream = new ReadableStream({
+      pull(controller) {
+        pulls++
+        if (pulls === 1) {
+          controller.enqueue(payload(4096))
+          return
+        }
+        ac.abort(reason)
+      },
+    })
+    await expect(
+      Commp.calculate(stream, { signal: ac.signal })
+    ).rejects.toThrow('workerd-abort')
+
+    const boom = new Error('workerd-source-error')
+    async function* failing() {
+      await Promise.resolve()
+      yield payload(1024)
+      throw boom
+    }
+    await expect(Commp.calculate(failing())).rejects.toThrow(
+      'workerd-source-error'
+    )
+  })
+
+  it('transformStream() hashes passthrough, handles buffer reuse, cancel, and abort', async () => {
+    const data = payload(32_768)
+    const expected = reference(data)
+
+    // Buffer-reusing producer
+    const { transform, result } = Commp.transformStream()
+    const writer = transform.writable.getWriter()
+    const reader = transform.readable.getReader()
+    const chunks = []
+    const drain = (async () => {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value.slice())
+      }
+    })()
+
+    const shared = new Uint8Array(8192)
+    for (let off = 0; off < data.length; off += shared.length) {
+      shared.set(data.subarray(off, off + shared.length))
+      await writer.write(shared)
+      shared.fill(0xee)
+    }
+    await writer.close()
+    await drain
+    expect((await result).bytes).toEqual(expected.bytes)
+    expect(chunks.reduce((acc, c) => acc + c.byteLength, 0)).toBe(data.length)
+
+    // Downstream cancel
+    const cancelled = Commp.transformStream()
+    const cancelReason = new Error('workerd-cancel')
+    await cancelled.transform.readable.getReader().cancel(cancelReason)
+    await expect(cancelled.result).rejects.toThrow('workerd-cancel')
+
+    // Upstream abort
+    const aborted = Commp.transformStream()
+    const abortReason = new Error('workerd-upstream-abort')
+    await aborted.transform.writable.getWriter().abort(abortReason)
+    await expect(aborted.result).rejects.toThrow('workerd-upstream-abort')
+  })
 })

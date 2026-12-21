@@ -114,10 +114,13 @@ class Hasher {
     const digestStart = codeLength + sizeLength
     const [padding] = varintDecode(bytes, digestStart)
 
+    const digest = bytes.subarray(digestStart)
+
     return {
       code,
       name,
-      digest: bytes.subarray(digestStart),
+      size: digest.byteLength,
+      digest,
       bytes,
       height: bytes[bytes.length - ROOT_SIZE - HEIGHT_SIZE],
       root: bytes.slice(-ROOT_SIZE),

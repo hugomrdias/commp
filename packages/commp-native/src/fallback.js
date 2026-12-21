@@ -16,10 +16,14 @@ import {
   name,
   ROOT_SIZE,
 } from './constants.js'
+import { calculateWith, transformStreamWith } from './stream.js'
 
 /**
  * @typedef {import('./types.js').PieceDigest} PieceDigest
  * @typedef {import('./types.js').StreamingHasher} StreamingHasher
+ * @typedef {import('./types.js').CommPInput} CommPInput
+ * @typedef {import('./types.js').CalculateOptions} CalculateOptions
+ * @typedef {import('./types.js').CommPTransformStream} CommPTransformStream
  */
 
 export {
@@ -52,12 +56,20 @@ export function backend() {
  */
 class WasmFallbackHasher {
   #inner = wasm.create()
+  #freed = false
+
+  #assertNotFreed() {
+    if (this.#freed) {
+      throw new Error('CommPHasher has been disposed')
+    }
+  }
 
   /**
    * @param {Uint8Array} bytes
    * @returns {this}
    */
   write(bytes) {
+    this.#assertNotFreed()
     this.#inner.write(bytes)
     return this
   }
@@ -68,6 +80,7 @@ class WasmFallbackHasher {
    */
   writeAsync(bytes) {
     return Promise.resolve().then(() => {
+      this.#assertNotFreed()
       this.#inner.write(bytes)
       return this
     })
@@ -75,41 +88,59 @@ class WasmFallbackHasher {
 
   /** @returns {bigint} */
   count() {
+    this.#assertNotFreed()
     return this.#inner.count()
   }
 
   /** @returns {PieceDigest} */
   digest() {
+    this.#assertNotFreed()
     return this.#inner.digest()
   }
 
   /** @returns {Promise<PieceDigest>} */
   digestAsync() {
-    return Promise.resolve().then(() => this.#inner.digest())
+    return Promise.resolve().then(() => {
+      this.#assertNotFreed()
+      return this.#inner.digest()
+    })
   }
 
   /** @returns {Uint8Array} */
   root() {
+    this.#assertNotFreed()
     return this.#inner.digest().root
   }
 
   /** @returns {Promise<Uint8Array>} */
   rootAsync() {
-    return Promise.resolve().then(() => this.#inner.digest().root)
+    return Promise.resolve().then(() => {
+      this.#assertNotFreed()
+      return this.#inner.digest().root
+    })
   }
 
   /** @returns {this} */
   reset() {
+    this.#assertNotFreed()
     this.#inner.reset()
     return this
   }
 
   dispose() {
-    this.#inner.dispose()
+    this.free()
   }
 
   free() {
+    if (this.#freed) {
+      return
+    }
+    this.#freed = true
     this.#inner.free()
+  }
+
+  [Symbol.dispose]() {
+    this.free()
   }
 }
 
@@ -160,4 +191,27 @@ export function root(payload) {
  */
 export function rootAsync(payload) {
   return Promise.resolve().then(() => wasm.root(payload))
+}
+
+/**
+ * Compute CommP digest from a `Uint8Array`, `ReadableStream<Uint8Array>`, or
+ * `AsyncIterable<Uint8Array>` (WASM fallback)
+ *
+ * @param {CommPInput} input
+ * @param {CalculateOptions} [options]
+ * @returns {Promise<PieceDigest>}
+ */
+export function calculate(input, options) {
+  return calculateWith(create, digestAsync, input, options)
+}
+
+/**
+ * Create a pass-through `TransformStream<Uint8Array, Uint8Array>` paired with
+ * a `result` promise that resolves to the `PieceDigest` when the stream
+ * flushes (WASM fallback)
+ *
+ * @returns {CommPTransformStream}
+ */
+export function transformStream() {
+  return transformStreamWith(create)
 }
