@@ -14,6 +14,7 @@ describe('@hugomrdias/commp-wasm FRC-0069 vectors', () => {
     it(`${size} bytes of 0x${fill.toString(16).padStart(2, '0')} -> ${cid}`, () => {
       const result = CommP.digest(new Uint8Array(size).fill(fill))
       assert.strictEqual(Buffer.from(result.bytes).toString('hex'), multihash)
+      assert.strictEqual(result.size, result.digest.byteLength)
     })
   }
 

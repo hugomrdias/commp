@@ -226,6 +226,7 @@ class Hasher {
     return {
       code: MULTIHASH_CODE,
       name,
+      size: digest.byteLength,
       digest,
       bytes,
       height,

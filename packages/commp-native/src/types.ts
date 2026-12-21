@@ -8,6 +8,8 @@ export interface PieceDigest {
   code: 0x1011
   /** Multihash name */
   name: 'fr32-sha2-256-trunc254-padded-binary-tree'
+  /** Byte length of `digest` (satisfies `multiformats` `MultihashDigest`) */
+  size: number
   /** Raw digest bytes (padding + height + root) */
   digest: Uint8Array
   /** Full multihash bytes (code + size + digest) */
@@ -38,10 +40,30 @@ export interface StreamingHasher {
   rootAsync(): Promise<Uint8Array>
   /** Reset the hasher to initial state */
   reset(): this
-  /** Free resources */
+  /** Free resources (idempotent) */
   dispose(): void
-  /** Free resources (alias for dispose) */
+  /** Free resources (idempotent alias for dispose) */
   free(): void
+  /** Free resources via Explicit Resource Management (`using`) */
+  [Symbol.dispose](): void
+}
+
+/** Input accepted by `calculate` */
+export type CommPInput =
+  Uint8Array | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>
+
+/** Options for `calculate` */
+export interface CalculateOptions {
+  /** Optional signal to abort hashing */
+  signal?: AbortSignal | undefined
+}
+
+/** Pass-through transform stream paired with the computed `PieceDigest` */
+export interface CommPTransformStream {
+  /** Pass-through stream that hashes chunks as they flow through */
+  transform: TransformStream<Uint8Array, Uint8Array>
+  /** Resolves with the piece digest on flush, or rejects on error/cancel */
+  result: Promise<PieceDigest>
 }
 
 /** @internal Raw digest shape returned by the N-API addon */

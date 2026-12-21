@@ -18,12 +18,16 @@ import {
   ROOT_SIZE,
 } from './constants.js'
 import * as fallback from './fallback.js'
+import { calculateWith, transformStreamWith } from './stream.js'
 
 /**
  * @typedef {import('./types.js').PieceDigest} PieceDigest
  * @typedef {import('./types.js').StreamingHasher} StreamingHasher
  * @typedef {import('./types.js').RawDigest} RawDigest
  * @typedef {import('./types.js').NativeBinding} NativeBinding
+ * @typedef {import('./types.js').CommPInput} CommPInput
+ * @typedef {import('./types.js').CalculateOptions} CalculateOptions
+ * @typedef {import('./types.js').CommPTransformStream} CommPTransformStream
  */
 
 export {
@@ -65,10 +69,12 @@ function rethrowMapped(err) {
  */
 function toPieceDigest(raw) {
   const { bytes, digestOffset, height, padding } = raw
+  const digest = bytes.subarray(digestOffset)
   return {
     code,
     name,
-    digest: bytes.subarray(digestOffset),
+    size: digest.byteLength,
+    digest,
     bytes,
     height,
     root: bytes.slice(-ROOT_SIZE),
@@ -83,6 +89,7 @@ function toPieceDigest(raw) {
  */
 class NativeStreamHasher {
   #inner
+  #freed = false
 
   /** @param {NativeBinding} binding */
   constructor(binding) {
@@ -96,6 +103,9 @@ class NativeStreamHasher {
    * @returns {this}
    */
   write(bytes) {
+    if (this.#freed) {
+      throw new Error('CommPHasher has been disposed')
+    }
     if (bytes.length === 0) {
       return this
     }
@@ -115,6 +125,9 @@ class NativeStreamHasher {
    * @returns {Promise<this>}
    */
   async writeAsync(bytes) {
+    if (this.#freed) {
+      throw new Error('CommPHasher has been disposed')
+    }
     if (bytes.length === 0) {
       return this
     }
@@ -158,11 +171,19 @@ class NativeStreamHasher {
   }
 
   dispose() {
-    this.#inner.free()
+    this.free()
   }
 
   free() {
+    if (this.#freed) {
+      return
+    }
     this.#inner.free()
+    this.#freed = true
+  }
+
+  [Symbol.dispose]() {
+    this.free()
   }
 }
 
@@ -254,4 +275,41 @@ export async function rootAsync(payload) {
   } catch (err) {
     rethrowMapped(err)
   }
+}
+
+/**
+ * Compute CommP digest from a `Uint8Array`, `ReadableStream<Uint8Array>`, or
+ * `AsyncIterable<Uint8Array>`.
+ *
+ * Uses `digestAsync` for `Uint8Array`, overlaps reading the next chunk from
+ * async sources with `hasher.writeAsync`, and awaits any in-flight native task
+ * before freeing the hasher on error or abort.
+ *
+ * Because the next chunk is requested while the previous chunk is still being
+ * hashed on the native worker pool, async sources must not mutate or reuse a
+ * yielded `Uint8Array` after the next chunk is requested (use
+ * `transformStream()` or await `hasher.writeAsync(chunk)` directly for
+ * buffer-reusing producers).
+ *
+ * @param {CommPInput} input
+ * @param {CalculateOptions} [options]
+ * @returns {Promise<PieceDigest>}
+ */
+export function calculate(input, options) {
+  return calculateWith(create, digestAsync, input, options)
+}
+
+/**
+ * Create a pass-through `TransformStream<Uint8Array, Uint8Array>` paired with
+ * a `result` promise that resolves to the `PieceDigest` when the stream
+ * flushes.
+ *
+ * Overlaps downstream I/O with native SHA-2 while awaiting each chunk write
+ * before returning from `transform` so buffer-reusing producers cannot race
+ * with native reads.
+ *
+ * @returns {CommPTransformStream}
+ */
+export function transformStream() {
+  return transformStreamWith(create)
 }
