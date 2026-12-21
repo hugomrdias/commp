@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/hugomrdias/commp/compare/commp-wasm-v0.1.7...commp-wasm-v0.2.0) (2026-12-21)
+
+
+### Features
+
+* **commp-native:** add async stream helpers, idempotent dispose, and PieceDigest.size ([#65](https://github.com/hugomrdias/commp/issues/65)) ([1cdad33](https://github.com/hugomrdias/commp/commit/1cdad33fef7824e02924647684163d267ade61be))
+
 ## [0.1.7](https://github.com/hugomrdias/commp/compare/commp-wasm-v0.1.6...commp-wasm-v0.1.7) (2026-12-20)
 
 
